@@ -10,8 +10,15 @@ TS = datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
 
 def make(side: str = "BUY", qty: str = "10", price: str = "100", fee: str = "0") -> Trade:
     return Trade(
-        id="t1", ts=TS, account="main", symbol="AAPL", side=Side(side),
-        quantity=D(qty), price=D(price), fee=D(fee), currency="USD",
+        id="t1",
+        ts=TS,
+        account="main",
+        symbol="AAPL",
+        side=Side(side),
+        quantity=D(qty),
+        price=D(price),
+        fee=D(fee),
+        currency="USD",
     )
 
 

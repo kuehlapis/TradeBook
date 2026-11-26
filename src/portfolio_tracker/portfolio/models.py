@@ -38,6 +38,7 @@ class Trade:
     def signed_quantity(self) -> Decimal:
         return self.quantity if self.side == Side.BUY else -self.quantity
 
+
 @dataclass(frozen=True, slots=True)
 class Split:
     id: str
@@ -48,6 +49,7 @@ class Split:
     def __post_init__(self) -> None:
         if self.ratio <= 0:
             raise PortfolioError(f"Split ratio must be positive: {self.ratio}")
+
 
 @dataclass(frozen=True, slots=True)
 class Dividend:

@@ -12,7 +12,7 @@ ZERO = Decimal(0)
 class Lot:
     trade_id: str
     opened_at: datetime
-    quantity: Decimal   # signed: + long, - short
+    quantity: Decimal  # signed: + long, - short
     price: Decimal
 
 
@@ -27,13 +27,13 @@ class Position:
     dividends: Decimal = ZERO
 
     @property
-    def quantity(self) -> Decimal: ...          # TODO: sum of lot quantities
+    def quantity(self) -> Decimal: ...  # TODO: sum of lot quantities
     @property
-    def cost_basis(self) -> Decimal: ...        # TODO: sum of qty x price
+    def cost_basis(self) -> Decimal: ...  # TODO: sum of qty x price
     @property
     def average_cost(self) -> Decimal | None: ...  # TODO: cost_basis / quantity, None if flat
     def unrealised(self, mark: Decimal) -> Decimal: ...  # TODO: quantity x mark - cost_basis
-    def net_pnl(self, mark: Decimal) -> Decimal: ...     # TODO: realised + unrealised + dividends - fees
+    def net_pnl(self, mark: Decimal) -> Decimal: ...  # TODO: realised + unrealised + dividends - fees
 
 
 class PortfolioEngine:
@@ -54,9 +54,7 @@ class PortfolioEngine:
 
     def _apply_trade(self, t: Trade) -> None:
         key = (t.account, t.symbol)
-        position = self.positions.setdefault(
-            key, Position(account=t.account, symbol=t.symbol, currency=t.currency)
-        )
+        position = self.positions.setdefault(key, Position(account=t.account, symbol=t.symbol, currency=t.currency))
         if position.currency != t.currency:
             raise PortfolioError(f"Currency mismatch: {position.currency} vs {t.currency}")
         position.fees += t.fee
@@ -87,8 +85,4 @@ class PortfolioEngine:
                     break  # no more longs to close
 
         if remaining_qty != 0:
-            position.lots.append(
-                Lot(trade_id=t.id, opened_at=t.ts, quantity=remaining_qty, price=t.price)
-            )
-
-    
+            position.lots.append(Lot(trade_id=t.id, opened_at=t.ts, quantity=remaining_qty, price=t.price))

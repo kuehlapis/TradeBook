@@ -13,8 +13,17 @@ _n = itertools.count(1)
 
 def trade(side: str, qty: int, price: int, fee: int = 0, currency: str = "USD") -> Trade:
     n = next(_n)
-    return Trade(id=f"t{n}", ts=T0 + timedelta(minutes=n), account="main", symbol="AAPL",
-                 side=Side(side), quantity=D(qty), price=D(price), fee=D(fee), currency=currency)
+    return Trade(
+        id=f"t{n}",
+        ts=T0 + timedelta(minutes=n),
+        account="main",
+        symbol="AAPL",
+        side=Side(side),
+        quantity=D(qty),
+        price=D(price),
+        fee=D(fee),
+        currency=currency,
+    )
 
 
 def pos(e: PortfolioEngine):
@@ -23,10 +32,10 @@ def pos(e: PortfolioEngine):
 
 def test_fifo_partial_sell() -> None:
     e = PortfolioEngine.replay([trade("BUY", 10, 100, 1), trade("BUY", 10, 110, 1), trade("SELL", 15, 120, 1)])
-    assert pos(e).realised == D(250)          # 10x(120-100) + 5x(120-110)
+    assert pos(e).realised == D(250)  # 10x(120-100) + 5x(120-110)
     assert pos(e).quantity == D(5)
     assert pos(e).average_cost == D(110)
-    assert pos(e).net_pnl(D(130)) == D(347)   # 250 + 5x(130-110) - 3 fees
+    assert pos(e).net_pnl(D(130)) == D(347)  # 250 + 5x(130-110) - 3 fees
 
 
 def test_reducing_keeps_average_cost() -> None:
