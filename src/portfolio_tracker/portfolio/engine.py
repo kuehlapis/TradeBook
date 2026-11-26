@@ -29,17 +29,20 @@ class Position:
     @property
     def quantity(self) -> Decimal:
         return sum((lot.quantity for lot in self.lots), ZERO)
+
     @property
     def cost_basis(self) -> Decimal:
         return sum((lot.quantity * lot.price for lot in self.lots), ZERO)
+
     @property
     def average_cost(self) -> Decimal | None:
         if self.quantity == 0:
             return None
         return self.cost_basis / self.quantity
-    
+
     def unrealised(self, mark: Decimal) -> Decimal:
         return self.quantity * (mark - self.average_cost) if self.average_cost is not None else ZERO
+
     def net_pnl(self, mark: Decimal) -> Decimal:
         return self.realised + self.unrealised(mark) - self.fees + self.dividends
 
