@@ -6,7 +6,7 @@ readme = "README.md"
 authors = [
     { name = "yaosheng", email = "yaosheng2001@gmail.com" }
 ]
-requires-python = ">=3.13"
+requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.165.0",
     "psycopg[binary]>=3.3.9",
