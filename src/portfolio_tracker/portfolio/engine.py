@@ -27,13 +27,21 @@ class Position:
     dividends: Decimal = ZERO
 
     @property
-    def quantity(self) -> Decimal: ...  # TODO: sum of lot quantities
+    def quantity(self) -> Decimal:
+        return sum((lot.quantity for lot in self.lots), ZERO)
     @property
-    def cost_basis(self) -> Decimal: ...  # TODO: sum of qty x price
+    def cost_basis(self) -> Decimal:
+        return sum((lot.quantity * lot.price for lot in self.lots), ZERO)
     @property
-    def average_cost(self) -> Decimal | None: ...  # TODO: cost_basis / quantity, None if flat
-    def unrealised(self, mark: Decimal) -> Decimal: ...  # TODO: quantity x mark - cost_basis
-    def net_pnl(self, mark: Decimal) -> Decimal: ...  # TODO: realised + unrealised + dividends - fees
+    def average_cost(self) -> Decimal | None:
+        if self.quantity == 0:
+            return None
+        return self.cost_basis / self.quantity
+    
+    def unrealised(self, mark: Decimal) -> Decimal:
+        return self.quantity * (mark - self.average_cost) if self.average_cost is not None else ZERO
+    def net_pnl(self, mark: Decimal) -> Decimal:
+        return self.realised + self.unrealised(mark) - self.fees + self.dividends
 
 
 class PortfolioEngine:
