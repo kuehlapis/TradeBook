@@ -1,0 +1,19 @@
+# Render runs the app; Neon runs Postgres. The database URL is entered in Render's dashboard, never here.
+services:
+  - type: web
+    name: portfolio-tracker
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    autoDeployTrigger: checksPass # deploy only after CI passes
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "8000" # the port the Dockerfile serves on
+      - key: PT_HTTPS_ONLY
+        value: "1"
+      - key: PT_SESSION_SECRET
+        generateValue: true
+      - key: PT_DATABASE_URL
+        sync: false

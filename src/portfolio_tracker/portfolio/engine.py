@@ -41,7 +41,7 @@ class Position:
         return self.cost_basis / self.quantity
 
     def unrealised(self, mark: Decimal) -> Decimal:
-        return self.quantity * (mark - self.average_cost) if self.average_cost is not None else ZERO
+        return sum((lot.quantity * (mark - lot.price) for lot in self.lots), ZERO)
 
     def net_pnl(self, mark: Decimal) -> Decimal:
         return self.realised + self.unrealised(mark) - self.fees + self.dividends
@@ -62,6 +62,28 @@ class PortfolioEngine:
         match event:
             case Trade():
                 self._apply_trade(event)
+            case Split():
+                self._apply_split(event)
+            case Dividend():
+                self._apply_dividend(event)
+            case _:
+                raise TypeError(f"Unknown event type: {type(event).__name__}")
+
+    def _apply_split(self, s: Split) -> None:
+        # No account on a split: it hits every account holding the symbol. Cost basis is unchanged.
+        for position in self.positions.values():
+            if position.symbol == s.symbol:
+                for lot in position.lots:
+                    lot.quantity *= s.ratio
+                    lot.price /= s.ratio
+
+    def _apply_dividend(self, d: Dividend) -> None:
+        position = self.positions.get((d.account, d.symbol))
+        if position is None:
+            raise PortfolioError(f"Dividend for {d.symbol} in {d.account} with no position")
+        if position.currency != d.currency:
+            raise PortfolioError(f"Currency mismatch: {position.currency} vs {d.currency}")
+        position.dividends += d.amount
 
     def _apply_trade(self, t: Trade) -> None:
         key = (t.account, t.symbol)

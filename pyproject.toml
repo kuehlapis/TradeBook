@@ -8,12 +8,15 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "alembic>=1.20.1",
     "fastapi>=0.165.0",
+    "itsdangerous>=2.2.0",
     "psycopg[binary]>=3.3.9",
-    "pydantic>=2.14.4",
+    "pydantic[email]>=2.14.4",
     "python-multipart>=0.0.34",
     "sqlalchemy>=2.1.9",
     "uvicorn[standard]>=0.54.0",
+    "yfinance>=1.8.0",
 ]
 
 [project.scripts]
@@ -31,6 +34,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.6",
+    "testcontainers[postgres]>=4.15.0",
 ]
 
 [tool.pytest.ini_options]
@@ -56,3 +60,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["yfinance"]
+ignore_missing_imports = true

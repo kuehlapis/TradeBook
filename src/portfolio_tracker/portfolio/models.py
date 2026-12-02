@@ -13,6 +13,14 @@ class PortfolioError(ValueError):
     """An event is invalid."""
 
 
+def _check(ts: datetime, **numbers: Decimal) -> None:
+    if ts.utcoffset() is None:  # replay sorts by time, and Python cannot compare times with and without a timezone
+        raise PortfolioError(f"Event time must include a timezone: {ts}")
+    for name, value in numbers.items():
+        if not value.is_finite():
+            raise PortfolioError(f"{name} must be a finite number: {value}")
+
+
 @dataclass(frozen=True, slots=True)
 class Trade:
     id: str
@@ -27,6 +35,7 @@ class Trade:
     tags: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
+        _check(self.ts, quantity=self.quantity, price=self.price, fee=self.fee)
         if self.quantity <= 0:
             raise PortfolioError(f"Trade quantity must be positive: {self.quantity}")
         if self.price < 0:
@@ -47,6 +56,7 @@ class Split:
     ratio: Decimal
 
     def __post_init__(self) -> None:
+        _check(self.ts, ratio=self.ratio)
         if self.ratio <= 0:
             raise PortfolioError(f"Split ratio must be positive: {self.ratio}")
 
@@ -61,5 +71,6 @@ class Dividend:
     currency: str
 
     def __post_init__(self) -> None:
+        _check(self.ts, amount=self.amount)
         if self.amount < 0:
             raise PortfolioError(f"Dividend amount must be non-negative: {self.amount}")

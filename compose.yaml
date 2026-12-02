@@ -1,0 +1,27 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: pt
+      POSTGRES_PASSWORD: ${PT_DB_PASSWORD:-pt}
+      POSTGRES_DB: pt
+    ports: ["127.0.0.1:5433:5432"]  # localhost only, never the internet; 5433 avoids a local Windows Postgres
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pt"]
+      interval: 2s
+      retries: 15
+
+  app:
+    build: .
+    profiles: [app]  # `docker compose up -d` = just Postgres for dev; `--profile app` = the full app
+    depends_on:
+      postgres: { condition: service_healthy }
+    env_file: .env
+    environment:
+      PT_DATABASE_URL: postgresql+psycopg://pt:${PT_DB_PASSWORD:-pt}@postgres:5432/pt
+    ports: ["8000:8000"]
+    restart: unless-stopped
+
+volumes:
+  pgdata:

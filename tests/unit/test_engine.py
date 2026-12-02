@@ -5,7 +5,7 @@ from decimal import Decimal as D
 import pytest
 
 from portfolio_tracker.portfolio.engine import PortfolioEngine
-from portfolio_tracker.portfolio.models import PortfolioError, Side, Split, Trade
+from portfolio_tracker.portfolio.models import Dividend, PortfolioError, Side, Split, Trade
 
 T0 = datetime(2026, 1, 5, tzinfo=UTC)
 _n = itertools.count(1)
@@ -67,3 +67,16 @@ def test_split() -> None:
 def test_currency_mismatch_rejected() -> None:
     with pytest.raises(PortfolioError):
         PortfolioEngine.replay([trade("BUY", 1, 1), trade("BUY", 1, 1, currency="SGD")])
+
+
+def test_dividend_adds_to_net_pnl() -> None:
+    buy = trade("BUY", 10, 100)
+    div = Dividend(id="d1", ts=buy.ts + timedelta(seconds=1), account="main", symbol="AAPL", amount=D(5), currency="USD")
+    e = PortfolioEngine.replay([buy, div])
+    assert pos(e).net_pnl(D(100)) == D(5)
+
+
+def test_dividend_without_position_rejected() -> None:
+    div = Dividend(id="d1", ts=T0, account="main", symbol="AAPL", amount=D(5), currency="USD")
+    with pytest.raises(PortfolioError):
+        PortfolioEngine.replay([div])

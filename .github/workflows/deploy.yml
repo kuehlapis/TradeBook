@@ -1,0 +1,61 @@
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  id-token: write # lets the job request a GitHub OIDC token to log in to AWS
+  contents: read
+
+concurrency: deploy # never two deploys at once
+
+jobs:
+  deploy:
+    # Only after CI passed on a push to main; and only once AWS is set up (repo variable present).
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && vars.AWS_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ap-southeast-1
+      NAME: portfolio-tracker
+      TAG: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }} # deploy exactly the commit CI tested
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push image (tagged with the commit SHA)
+        run: |
+          IMAGE=${{ steps.ecr.outputs.registry }}/$NAME:$TAG
+          docker build -t $IMAGE .
+          docker push $IMAGE
+          echo "IMAGE=$IMAGE" >> $GITHUB_ENV
+
+      - name: New task definition with this image
+        run: |
+          aws ecs describe-task-definition --task-definition $NAME --query taskDefinition > td.json
+
+      - id: render
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: td.json
+          container-name: app
+          image: ${{ env.IMAGE }}
+
+      - name: Deploy and wait until healthy (auto-rollback on failure)
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.render.outputs.task-definition }}
+          cluster: ${{ env.NAME }}
+          service: ${{ env.NAME }}
+          wait-for-service-stability: true
