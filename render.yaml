@@ -1,7 +1,7 @@
 # Render runs the app; Neon runs Postgres. The database URL is entered in Render's dashboard, never here.
 services:
   - type: web
-    name: portfolio-tracker
+    name: tradebook
     runtime: docker
     plan: free
     region: singapore
