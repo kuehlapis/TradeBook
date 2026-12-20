@@ -84,3 +84,21 @@ def test_dividend_on_the_latest_day_offsets_the_price_drop() -> None:
 def test_no_history_still_gives_the_position() -> None:
     [h] = measure([trade("2026-01-05T15:00", Side.BUY, "10", "40")], {"X": None})
     assert (h.position.quantity, h.day_start, h.year_start, h.payments) == (10, None, None, [])
+
+
+def test_the_next_dividend_is_guessed_from_the_same_time_last_year() -> None:
+    buy = [trade("2026-12-18T15:00", Side.BUY, "10", "40")]
+    twice = (
+        (date(2025, 2, 12), D("0.09")),
+        (date(2025, 8, 12), D("0.09")),
+        (date(2026, 2, 11), D("0.08")),
+        (date(2026, 8, 13), D("0.1")),
+    )
+    [h] = measure(buy, {"X": history(dividends=twice)})
+    assert [(p.ex_date, p.amount, p.upcoming, p.guessed) for p in h.payments] == [(date(2027, 2, 10), 1, True, True)]
+    assert (h.last_ex_date, h.position.dividends) == (date(2026, 8, 13), 0)  # a guess is never counted as profit
+    [h] = measure(buy, {"X": history(dividends=twice, ex_date=date(2027, 2, 15))})
+    assert [(p.ex_date, p.guessed) for p in h.payments] == [(date(2027, 2, 15), False)]  # an announced date wins
+    for one_off in (((date(2026, 5, 4), D(3)),), ((date(2023, 2, 1), D(1)), (date(2024, 2, 1), D(1)))):  # or long stopped
+        [h] = measure(buy, {"X": history(dividends=one_off)})
+        assert h.payments == []

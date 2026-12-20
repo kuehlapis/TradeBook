@@ -478,6 +478,7 @@ def create_app(
                     "unrealised": p.unrealised(mark) if mark is not None else None,
                     "fees": p.fees,
                     "dividends": p.dividends,
+                    "last_ex_date": h.last_ex_date,
                     "net_pnl": now,
                     "day": now - h.day_start if now is not None and h.day_start is not None else None,
                     "day_base": h.day_base,
@@ -499,6 +500,7 @@ def create_app(
                 "shares": p.shares,
                 "amount": p.amount,
                 "upcoming": p.upcoming,
+                "guessed": p.guessed,
             }
             for h in holdings(user_id)
             for p in h.payments

@@ -410,7 +410,7 @@ function Portfolio({ history, onExpired }: { history: boolean; onExpired: () => 
                 </div>
                 {open.length === 0 ? <p className="muted">No open positions.</p> : <PositionsTable rows={open} />}
               </section>
-              <Dividends rows={data.dividends.filter(here)} />
+              <Dividends rows={data.dividends.filter(here)} held={open} trades={trades} />
             </>
           )}
         </>
@@ -441,7 +441,7 @@ function Summary({ ccy, rows, dividends }: { ccy: string; rows: Position[]; divi
   return (
     <>
       <dl className="summary">
-        <div className="lead"><dt>{ccy} value</dt><dd>{money(sum(rows, (p) => p.market_value))}</dd></div>
+        <div className="lead"><dt>Total value</dt><dd>{money(sum(rows, (p) => p.market_value), ccy)}</dd></div>
         {profit("Day profit", (p) => p.day, sum(dated, (p) => p.day_base))}
         {profit("Unrealised", (p) => p.unrealised, cost)}
         {profit("Year to date", (p) => p.ytd)}
@@ -449,7 +449,7 @@ function Summary({ ccy, rows, dividends }: { ccy: string; rows: Position[]; divi
         {profit("Realised", (p) => p.realised)}
         <div><dt>Dividends</dt><dd>{money(sum(rows, (p) => p.dividends))}</dd></div>
         <div><dt>Fees paid</dt><dd>{money(sum(rows, (p) => p.fees))}</dd></div>
-        <div><dt>Next dividend</dt><dd>{next ? <>{day(next.ex_date, false)}<small>{next.symbol}</small></> : "—"}</dd></div>
+        <div><dt>Next dividend{next?.guessed && " (estimate)"}</dt><dd>{next ? <>{exDate(next, false)}<small>{next.symbol}</small></> : "—"}</dd></div>
       </dl>
       {unpriced.length > 0 && <p className="muted">Totals leave out {unpriced.join(", ")}: no price found.</p>}
       {undated.length > 0 && <p className="muted">Day profit and year to date leave out {undated.join(", ")}: no price history found.</p>}
@@ -617,14 +617,22 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
   );
 }
 
-function Dividends({ rows }: { rows: Dividend[] }) {
+// A guessed date is only good to the month.
+const exDate = (d: Dividend, year = true) => (d.guessed ? new Date(d.ex_date).toLocaleDateString(undefined, { timeZone: "UTC", month: "short", year: "numeric" }) : day(d.ex_date, year));
+
+function Dividends({ rows, held, trades }: { rows: Dividend[]; held: Position[]; trades: TradeRow[] }) {
+  // Stocks that last paid before the first trade in them: often the date of that trade is wrong.
+  const late = held.flatMap((p) => {
+    const first = trades.filter((t) => t.symbol === p.symbol && t.account === p.account).map((t) => t.ts).sort()[0];
+    return p.last_ex_date && first && p.last_ex_date < first ? [{ ...p, paid: p.last_ex_date, first }] : [];
+  });
   return (
     <section>
       <div className="section-head">
         <h2>Dividends</h2>
         <span className="muted">Worked out from the shares you held, before any tax</span>
       </div>
-      {rows.length === 0 ? <p className="muted">None so far. Dividends appear here once you hold a share on the day before its ex-date.</p> : (
+      {rows.length === 0 ? <p className="muted">None so far.</p> : (
         <div className="scroll" tabIndex={0} role="region" aria-label="Dividends">
           <table>
             <thead>
@@ -633,7 +641,7 @@ function Dividends({ rows }: { rows: Dividend[] }) {
             <tbody>
               {rows.map((d) => (
                 <tr key={`${d.account}/${d.symbol}/${d.ex_date}`}>
-                  <td>{day(d.ex_date)}{d.upcoming && <span className="muted"> Upcoming</span>}</td>
+                  <td>{exDate(d)}{d.upcoming && <span className="muted"> {d.guessed ? "Estimate" : "Upcoming"}</span>}</td>
                   <th scope="row"><a href={`#/stock/${encodeURIComponent(d.symbol)}`}>{d.symbol}</a></th>
                   <td>{d.account}</td>
                   <td className="r">{num(d.shares)}</td>
@@ -646,7 +654,10 @@ function Dividends({ rows }: { rows: Dividend[] }) {
           </table>
         </div>
       )}
-      <p className="muted note">You get a dividend if you held the share before its ex-date, so it counts as profit from that day. An estimate assumes the same amount as last time.</p>
+      {late.map((p) => (
+        <p key={`${p.account}/${p.symbol}`}>{p.symbol} last paid on {day(p.paid)}, before your first trade at {p.account} on {new Date(p.first).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}, so it isn’t counted. Wrong date? <a className="more" href="#/portfolio/history">Edit the trade in History</a></p>
+      ))}
+      <p className="muted note">You get a dividend if you held the share before its ex-date, so it counts as profit from that day. An estimated amount is the same as last time, and an estimated date is based on last year’s.</p>
     </section>
   );
 }

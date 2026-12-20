@@ -2,7 +2,7 @@
 
 import dataclasses
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -37,6 +37,7 @@ class Payment:
     per_share: Decimal | None
     shares: Decimal
     upcoming: bool  # the amount is then a guess: the same as last time
+    guessed: bool = False  # the date is a guess too
 
     @property
     def amount(self) -> Decimal | None:
@@ -50,6 +51,7 @@ class Holding:
     day_start: Decimal | None = None  # net profit when the latest trading day began
     day_base: Decimal | None = None  # money at work that day: the value at its start plus anything bought since
     year_start: Decimal | None = None  # net profit when the year began
+    last_ex_date: date | None = None  # the stock's latest dividend, whether or not they held it then
 
 
 def measure(events: list[Event], histories: dict[str, History | None]) -> list[Holding]:
@@ -96,6 +98,7 @@ def _measure_one(events: list[Event], history: History | None) -> list[Holding]:
                 day_start=net(before, history.previous_close),
                 day_base=bought + held * (history.previous_close or ZERO),
                 year_start=net(at_year.positions.get(key), history.year_end_close),
+                last_ex_date=history.dividends[-1][0] if history.dividends else None,
             )
         )
     return out
@@ -125,7 +128,20 @@ def _payments(trades: list[Trade], history: History) -> list[Payment]:
         if shares > 0:
             out.append(Payment(ex_date, history.pay_date if ex_date == history.ex_date else None, per_share, shares, False))
     shares = sum((t.signed_quantity for t in trades), ZERO)
-    if shares > 0 and history.ex_date and history.ex_date > max([history.last_day, *(d for d, _ in history.dividends)]):
+    if shares > 0:
         last = history.dividends[-1][1] if history.dividends else None
-        out.append(Payment(history.ex_date, history.pay_date, last, shares, True))
+        if history.ex_date and history.ex_date > max([history.last_day, *(d for d, _ in history.dividends)]):
+            out.append(Payment(history.ex_date, history.pay_date, last, shares, True))
+        elif guess := _guess_ex_date(history):
+            out.append(Payment(guess, None, last, shares, True, guessed=True))
     return out
+
+
+def _guess_ex_date(history: History) -> date | None:
+    """A year after a past one, if the stock also paid around then the year before: a one-off doesn't count."""
+    days = [d for d, _ in history.dividends]
+    year = timedelta(weeks=52)  # keeps the day of the week
+    return min(
+        (d + year for d in days if d + year > history.last_day and any(abs(d - year - e) <= timedelta(days=31) for e in days)),
+        default=None,
+    )
