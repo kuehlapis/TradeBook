@@ -1,12 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { Logo, LogoCredit } from "./Logo";
+import { Telegram } from "./Telegram";
 import { api, ApiError, type Dividend, type Entry, type Position, type TradeRow, type User } from "./api";
 import { money, num, signed, tone } from "./format";
 import dusk from "./assets/dusk.jpg";
 import { BrokerInput } from "./Broker";
 import { Journal, tradeJournal } from "./Journal";
 import { FindMarket, Home, Markets, NEWS } from "./Market";
-import { forgetKey, GeminiKey } from "./GeminiKey";
+import { forgetKey, GeminiKey, KeyPrompt } from "./GeminiKey";
 import { ScreenshotImport } from "./ScreenshotImport";
 
 const MarketDetail = lazy(() => import("./MarketDetail")); // the chart library loads only when a market is opened
@@ -25,6 +26,7 @@ type Page = keyof typeof PAGES;
 const HISTORY = "#/portfolio/history"; // a tab of the portfolio page
 const SETTINGS = "#/profile/settings"; // a tab of the profile page. It opens on the API key
 const PASSWORD = "#/profile/settings/password";
+const TELEGRAM = "#/profile/settings/telegram";
 const TRADE_JOURNAL = tradeJournal(""); // followed by a trade's id
 
 function useHash(): string {
@@ -72,7 +74,7 @@ export default function App() {
       <>
         <header className={detail ? "bar" : "bar over"}>
           <div className="wrap">
-            <a className="brand" href="#/">Daybook</a>
+            <a className="brand" href="#/">TradeBook</a>
             <div className="join">
               <a className="button link" href="#/sign-in">Sign in</a>
               <a className="button" href="#/get-started">Get started</a>
@@ -90,7 +92,7 @@ export default function App() {
               <>
                 <h1>All your portfolios in one place</h1>
                 <p>Bring your trades from every broker together and follow them side by side.</p>
-                <a className="button" href="#/get-started">Start your daybook</a>
+                <a className="button" href="#/get-started">Start your tradebook</a>
               </>
             }
           />
@@ -109,13 +111,13 @@ export default function App() {
       </main>
     );
 
-  const page: Page = hash in PAGES && (hash !== "#/admin" || user.is_admin) ? (hash as Page) : open?.stock || hash === HISTORY ? "#/portfolio" : hash.startsWith(TRADE_JOURNAL) ? "#/journal" : hash === SETTINGS || hash === PASSWORD ? "#/profile" : "#/";
+  const page: Page = hash in PAGES && (hash !== "#/admin" || user.is_admin) ? (hash as Page) : open?.stock || hash === HISTORY ? "#/portfolio" : hash.startsWith(TRADE_JOURNAL) ? "#/journal" : hash === SETTINGS || hash === PASSWORD || hash === TELEGRAM ? "#/profile" : "#/";
   const pages = (Object.keys(PAGES) as Page[]).filter((p) => p !== "#/admin" || user.is_admin);
   return (
     <>
       <header className="bar">
         <div className="wrap">
-          <span className="brand">Daybook</span>
+          <span className="brand">TradeBook</span>
           <nav aria-label="Main">
             {pages.map((p) => (
               <a key={p} href={p} aria-current={p === page ? (detail ? "true" : "page") : undefined}>{PAGES[p]}</a>
@@ -127,6 +129,7 @@ export default function App() {
       </header>
       <main className="wrap">
         {detail}
+        {!detail && (page === "#/" || page === "#/portfolio") && <KeyPrompt key={page} userId={user.id} />}
         {!detail && page === "#/" && <Markets news={hash === NEWS} />}
         {!detail && page === "#/portfolio" && <Portfolio history={hash === HISTORY} onExpired={signOut} />}
         {page === "#/journal" && <Journal tradeId={hash.startsWith(TRADE_JOURNAL) ? decodeURIComponent(hash.slice(TRADE_JOURNAL.length)) : null} />}
@@ -164,7 +167,7 @@ function SignIn({ mode, onSignedIn }: { mode: "login" | "register"; onSignedIn: 
       <div className="scrim" />
       <div className="wrap">
       <div className="intro">
-        <h1>Daybook</h1>
+        <h1>TradeBook</h1>
         <p>All your portfolios in one place, whichever brokers you use.</p>
       </div>
       <div className="card">
@@ -289,16 +292,17 @@ function Profile({ user, hash, onUser, onSignOut }: { user: User; hash: string; 
       {settings ? (
         <>
           <nav className="subtabs" aria-label="Settings">
-            <a href={SETTINGS} aria-current={hash === PASSWORD ? undefined : "page"}>API key</a>
+            <a href={SETTINGS} aria-current={hash === SETTINGS ? "page" : undefined}>API key</a>
+            <a href={TELEGRAM} aria-current={hash === TELEGRAM ? "page" : undefined}>Telegram</a>
             <a href={PASSWORD} aria-current={hash === PASSWORD ? "page" : undefined}>Change password</a>
           </nav>
           {hash === PASSWORD ? (
             <section className="stack">
               <h2>Change password</h2>
-              <p className="muted">This signs you out on your other devices.</p>
+              <p className="muted">This signs you out on your other devices and disconnects Telegram.</p>
               {changed ? <p role="status">Password changed.</p> : <ChangePassword onChanged={(u) => { onUser(u); setChanged(true); }} />}
             </section>
-          ) : (
+          ) : hash === TELEGRAM ? <Telegram /> : (
             <section className="stack">
               <h2>Gemini API key</h2>
               <GeminiKey />

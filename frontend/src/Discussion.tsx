@@ -35,7 +35,7 @@ export function Discussion({ symbol, path }: { symbol: string; path: string }) {
           </ul>
         )}
       <p className="elsewhere">More discussion on {elsewhere.map(([name, url]) => <a key={name} className="more" href={url} target="_blank" rel="noopener noreferrer">{name}</a>)}</p>
-      <p className="muted note">These are strangers’ opinions, not checked by Daybook and not financial advice. Some may be trying to push the price.</p>
+      <p className="muted note">These are strangers’ opinions, not checked by TradeBook and not financial advice. Some may be trying to push the price.</p>
     </section>
   );
 }

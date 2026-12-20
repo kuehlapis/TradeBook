@@ -1,4 +1,4 @@
-# Daybook
+# TradeBook
 
 All your portfolios in one place, whichever brokers you use: positions, live profit and dividends. Multi-user, email + password sign-in. See `SPEC.md` for the full plan.
 
@@ -21,6 +21,8 @@ Migrations run automatically on start.
 "Upload screenshot" sends the picture to Google's Gemini, which hands back trades and holdings for the user to check. The prompt and the models are in `backend/src/portfolio_tracker/prompt.yml`. Users can enter their own Gemini key: it stays in their browser, is passed on with each upload, and is never saved or logged by the server. `GEMINI_API_KEY` is optional: it is used for anyone who has not entered their own, up to `MAX_READS_PER_USER` and `MAX_READS_PER_SITE` a day (in `api.py`). Use a key on a paid plan for that: on the free plan Google's staff may read what is sent.
 
 `LOGO_API_KEY` is optional: it shows company logos from Logo.dev. Use the publishable key (`pk_...`), because browsers can see it.
+
+`TELEGRAM_KEY` is optional: it turns on the read-only Telegram bot, which users connect in Profile, Settings, Telegram. On Render, Telegram calls the site; on your computer, the app asks Telegram instead. One bot can only do one of these, so make a second bot for local use.
 
 ## Develop
 

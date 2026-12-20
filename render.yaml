@@ -21,6 +21,8 @@ services:
         sync: false
       - key: LOGO_API_KEY # optional: company logos. Logo.dev's publishable key (pk_...), never the secret one
         sync: false
+      - key: TELEGRAM_KEY # optional: the read-only Telegram bot. From @BotFather
+        sync: false
       - key: PT_REDIS_URL
         fromService:
           type: keyvalue

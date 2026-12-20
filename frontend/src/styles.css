@@ -392,3 +392,5 @@ td > .link + .link { margin-left: var(--space-md); color: var(--color-loss); }
 .credit a { color: inherit; }
 th .named { gap: var(--space-xs); }
 th .logo { width: 20px; height: 20px; font-size: 0.7rem; }
+.key-prompt { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-md); margin-bottom: var(--space-lg); }
+.key-prompt p { flex: 1 1 320px; margin: 0; }

@@ -38,7 +38,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: init?.body instanceof FormData ? init.headers : { "Content-Type": "application/json" }, // the browser labels a form itself
     credentials: "same-origin",
-  }).catch(() => { throw new Error("Can’t reach Daybook. Check your connection and try again."); });
+  }).catch(() => { throw new Error("Can’t reach TradeBook. Check your connection and try again."); });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     const detail = Array.isArray(body.detail) ? body.detail.map((d: { msg: string }) => d.msg).join("; ") : body.detail;

@@ -3,6 +3,7 @@ import uuid
 from collections.abc import Callable
 from datetime import date
 from decimal import Decimal as D
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -537,3 +538,83 @@ def test_only_a_publishable_logo_key_reaches_the_browser(
 ) -> None:
     monkeypatch.setenv("LOGO_API_KEY", key)
     assert client(create_app(pg_url, "test-secret")).get("/api/config").json() == {"logo_key": given}
+
+
+def test_telegram_connects_once_and_shows_only_that_users_portfolio(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[Any] = []
+    monkeypatch.setenv("TELEGRAM_KEY", "token")
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://site.example")
+    monkeypatch.setattr(api.telegram, "call", lambda token, method, **params: {"username": "tradebook_bot"})
+    monkeypatch.setattr(api.telegram.Bot, "start", lambda self, webhook, secret: started.append((webhook, secret)))
+    site = create_app(
+        pg_url, "test-secret", get_prices=lambda syms: {s: D(70) for s in syms}, get_histories=lambda syms: dict.fromkeys(syms)
+    )
+    [(webhook, secret)] = started
+    assert webhook == "https://site.example/api/telegram/webhook"
+
+    def person() -> TestClient:
+        c = client(site)
+        assert c.post("/api/auth/register", json={"email": new_email("tg"), "password": "first-password"}).status_code == 201
+        return c
+
+    chat = uuid.uuid4().int % 10**12
+
+    def say(text: str, chat_id: int = chat, kind: str = "private") -> Any:
+        body = {"update_id": 1, "message": {"chat": {"id": chat_id, "type": kind}, "text": text}}
+        return (
+            client(site)
+            .post("/api/telegram/webhook", json=body, headers={"X-Telegram-Bot-Api-Secret-Token": secret})
+            .json()
+            .get("text")
+        )
+
+    ada, bob = person(), person()
+    buy(ada, "KO", "10")
+    buy(bob, "AAPL", "3")
+    assert client(site).post("/api/telegram/webhook", json={}).status_code == 403
+    assert client(site).post("/api/telegram").status_code == 401
+    assert "isn't connected" in say("/portfolio")
+
+    code = ada.post("/api/telegram").json()["url"].removeprefix("https://t.me/tradebook_bot?start=")
+    assert ada.get("/api/telegram").json() == {"available": True, "connected": False}
+    assert "Connected" in say(f"/start {code}")
+    assert ada.get("/api/telegram").json()["connected"] and not bob.get("/api/telegram").json()["connected"]
+    assert "expired" in say(f"/start {code}", chat + 1)  # the link works once
+    shown = say("/portfolio@tradebook_bot")
+    assert "KO" in shown and "USD 700.00" in shown and "AAPL" not in shown
+    assert say("/portfolio", kind="group") is None
+    assert "/dividends" in say("hello")
+
+    monkeypatch.setattr(
+        api.market, "search", lambda q: [{"symbol": "KOF", "name": "Femsa"}, {"symbol": "KO", "name": "Coca-Cola"}]
+    )
+    monkeypatch.setattr(
+        api.market, "get_quotes", lambda s: [{"symbol": s[0], "name": "Coca-Cola", "points": [{"close": 50.0}, {"close": 51.0}]}]
+    )
+    assert say("/price ko").startswith("Coca-Cola KO: 51.00 (+2.00%")
+    monkeypatch.setattr(api.market, "search", lambda q: 1 / 0)
+    assert "went wrong" in say("/price ko")
+
+    code = bob.post("/api/telegram").json()["url"].partition("=")[2]
+    assert "Connected" in say(f"/start {code}")  # the same chat, now bob's
+    assert "AAPL" in say("/portfolio") and not ada.get("/api/telegram").json()["connected"]
+    assert bob.post("/api/auth/password", json={"current": "first-password", "new": "second-password"}).status_code == 200
+    assert "isn't connected" in say("/portfolio") and not bob.get("/api/telegram").json()["connected"]
+
+    code = bob.post("/api/telegram").json()["url"].partition("=")[2]
+    with create_engine(pg_url).begin() as conn:
+        conn.execute(text("UPDATE telegram SET code_expires = now() - interval '1 minute'"))
+    assert "expired" in say(f"/start {code}")
+    code = bob.post("/api/telegram").json()["url"].partition("=")[2]
+    say(f"/start {code}")
+    assert "Disconnected" in say("/disconnect") and "isn't connected" in say("/portfolio")
+
+
+def test_the_website_may_only_run_its_own_code(pg_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<!doctype html>")
+    monkeypatch.setattr(api, "WEB_DIST", tmp_path)
+    site = client(create_app(pg_url, "test-secret"))
+    for page in ("/", "/any/page"):
+        policy = site.get(page).headers["Content-Security-Policy"].split("; ")
+        assert {"script-src 'self'", "connect-src 'self'", "frame-ancestors 'none'"} <= set(policy)

@@ -162,12 +162,12 @@ export function ScreenshotImport({ brokers, onSaved, onClose }: { brokers: strin
         <label>Screenshot of your filled orders or your holdings
           <input type="file" accept="image/*" disabled={Boolean(busy)} onChange={(e) => { read(e.target.files?.[0]); e.target.value = ""; }} />
         </label>
-        <p className="muted">The picture is sent to Google’s Gemini AI to be read. Daybook doesn’t keep it, but Google may. Crop out your name and account number first.</p>
-        <p className="muted">{key ? "Using your own Gemini key." : "Using Daybook’s Gemini key, which has a daily limit."} <a className="more" href="#/profile/settings">{key ? "Change it in Settings" : "Use your own key"}</a></p>
+        <p className="muted">The picture is sent to Google’s Gemini AI to be read. TradeBook doesn’t keep it, but Google may. Crop out your name and account number first.</p>
+        <p className="muted">{key ? "Using your own Gemini key." : "Using TradeBook’s Gemini key, which has a daily limit."} <a className="more" href="#/profile/settings">{key ? "Change it in Settings" : "Use your own key"}</a></p>
         </>}
         <p role="status">{busy || saved}</p>
         {error && <p className="error" role="alert">{error}</p>}
-        {skipped > 0 && <p>{skipped} {skipped === 1 ? "line was" : "lines were"} left out: Daybook only supports USD and SGD.</p>}
+        {skipped > 0 && <p>{skipped} {skipped === 1 ? "line was" : "lines were"} left out: TradeBook only supports USD and SGD.</p>}
         {problems.length > 0 && !saved && (
           <div className="doubt">
             <strong>Gemini couldn’t read everything.</strong> Fill in the empty boxes yourself, or upload a clearer screenshot.

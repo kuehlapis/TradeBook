@@ -1,5 +1,7 @@
 """HTTP API: email + password sign-in, trade journal, positions with live P&L. Serves the built frontend too."""
 
+import hashlib
+import hmac
 import logging
 import os
 import secrets
@@ -22,7 +24,7 @@ from sqlalchemy.exc import OperationalError
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
-from portfolio_tracker import discussion, history, market, prices, screenshots
+from portfolio_tracker import discussion, history, market, prices, screenshots, telegram
 from portfolio_tracker.passwords import DUMMY_HASH, hash_password, verify_password
 from portfolio_tracker.portfolio import db
 from portfolio_tracker.portfolio.engine import PortfolioEngine
@@ -30,6 +32,22 @@ from portfolio_tracker.portfolio.models import PortfolioError, Side, Trade
 from portfolio_tracker.portfolio.performance import History, Holding, measure, net
 
 WEB_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
+
+# What the website may load, and from where. Anything new from another site must be added here, or browsers block it.
+CONTENT_POLICY = "; ".join(
+    [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",  # inline: the chart library adds its own styles
+        "font-src https://fonts.gstatic.com",
+        "img-src 'self' blob: https://s.yimg.com https://img.logo.dev",  # blob: previews of a picture before it is sent
+        "connect-src 'self'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+    ]
+)
 
 
 CandleSize = Literal["5m", "15m", "30m", "1h", "1D", "1W", "1M"]
@@ -123,12 +141,12 @@ def create_app(
         logo_key = None
     engine: Engine = create_engine(database_url, pool_pre_ping=True)
 
-    app = FastAPI(title="Daybook")
+    app = FastAPI(title="TradeBook")
 
     @app.exception_handler(OperationalError)
     def database_down(request: Request, error: OperationalError) -> JSONResponse:
         logger.error("Database unavailable: %s", type(error.orig).__name__)  # not the message: it can name the server
-        return JSONResponse({"detail": "Daybook can't reach its database right now. Please try again in a minute."}, 503)
+        return JSONResponse({"detail": "TradeBook can't reach its database right now. Please try again in a minute."}, 503)
 
     @app.exception_handler(Exception)
     def unexpected(request: Request, error: Exception) -> JSONResponse:  # the server still logs the full error after this
@@ -417,7 +435,9 @@ def create_app(
                 mine, everyone = db.count_screenshot_read(conn, user_id)
                 if mine > MAX_READS_PER_USER or everyone > MAX_READS_PER_SITE:
                     counting.rollback()
-                    raise HTTPException(429, "Daybook's key has reached today's limit. Use your own key, or try again tomorrow.")
+                    raise HTTPException(
+                        429, "TradeBook's key has reached today's limit. Use your own key, or try again tomorrow."
+                    )
         try:
             return read_picture(jpeg, key)
         except screenshots.ReadError as e:
@@ -631,12 +651,76 @@ def create_app(
             db.delete_journal(conn, user_id, entry_id)
         return {"status": "ok"}
 
+    def bot_reply(chat_id: int, text: str) -> str:
+        command, _, rest = text.strip().partition(" ")
+        command, rest = command.partition("@")[0].lower(), rest.strip()[:40]
+        try:
+            with engine.begin() as conn:
+                if command == "/start" and rest and db.finish_telegram(conn, rest, chat_id):
+                    return f"{telegram.WELCOME}\n\n{telegram.HELP}"
+                user_id = db.telegram_user(conn, chat_id)
+                if user_id is None:
+                    return f"That link has expired or was already used. {telegram.CONNECT}" if rest else telegram.CONNECT
+                if command == "/disconnect":
+                    db.stop_telegram(conn, user_id)
+                    return "Disconnected. This chat can no longer see your portfolio."
+            if command == "/portfolio":
+                return telegram.portfolio(positions(user_id))
+            if command == "/dividends":
+                return telegram.dividends(dividends(user_id))
+            if command == "/news":
+                found = get_news(user_id)
+                return telegram.news(found["news"], {t["symbol"] for t in found["tracked"]})
+            if command == "/price" and rest:
+                matches = [m["symbol"] for m in search(rest, user_id)]
+                symbol = rest.upper() if rest.upper() in matches else next(iter(matches), None)
+                return telegram.price(next(iter(market.get_quotes([symbol])), None) if symbol else None)
+            return telegram.HELP
+        except Exception as e:  # an error here would make Telegram send the same message again and again
+            logger.error("Telegram reply failed: %s", type(e).__name__)
+            return "Something went wrong on our side. Please try again in a minute."
+
+    bot_token = os.environ.get("TELEGRAM_KEY")  # optional
+    bot = telegram.Bot(bot_token, bot_reply) if bot_token else None
+    bot_secret = hmac.new(session_secret.encode(), b"telegram webhook", hashlib.sha256).hexdigest()
+    if bot:
+        site = os.environ.get("RENDER_EXTERNAL_URL")  # set by Render
+        bot.start(f"{site}/api/telegram/webhook" if site else None, bot_secret)
+
+    @app.post("/api/telegram/webhook")
+    def telegram_webhook(
+        update: dict[str, Any], x_telegram_bot_api_secret_token: Annotated[str, Header()] = ""
+    ) -> dict[str, Any]:
+        if not bot or not hmac.compare_digest(x_telegram_bot_api_secret_token.encode(), bot_secret.encode()):
+            raise HTTPException(403, "Not from Telegram")
+        found = telegram.read(update)
+        return {"method": "sendMessage", **telegram.message(found[0], bot_reply(*found))} if found else {}
+
+    @app.get("/api/telegram")
+    def telegram_status(user: SessionUser, user_id: User) -> dict[str, bool]:
+        with engine.connect() as conn:
+            return {"available": bot is not None, "connected": db.has_telegram(conn, user_id, user["session_version"])}
+
+    @app.post("/api/telegram")
+    def telegram_connect(user: SessionUser, user_id: User) -> dict[str, str]:
+        name = bot.name() if bot else None
+        if not name:
+            raise HTTPException(503, "Telegram isn't available right now")
+        with engine.begin() as conn:
+            return {"url": f"https://t.me/{name}?start={db.start_telegram(conn, user_id, user['session_version'])}"}
+
+    @app.delete("/api/telegram")
+    def telegram_disconnect(user_id: User) -> dict[str, bool]:
+        with engine.begin() as conn:
+            db.stop_telegram(conn, user_id)
+        return {"ok": True}
+
     if WEB_DIST.exists():  # production: the built React app; in dev, Vite serves it instead
         app.mount("/assets", StaticFiles(directory=WEB_DIST / "assets"), name="assets")
 
         @app.get("/{path:path}", include_in_schema=False)
         def spa(path: str) -> FileResponse:
-            return FileResponse(WEB_DIST / "index.html")
+            return FileResponse(WEB_DIST / "index.html", headers={"Content-Security-Policy": CONTENT_POLICY})
 
     return app
 

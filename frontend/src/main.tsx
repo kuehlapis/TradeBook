@@ -15,7 +15,7 @@ class Catch extends Component<{ children: ReactNode }, { failed: boolean }> {
       <main className="center" role="alert">
         <h1>Something went wrong</h1>
         <p>Your saved trades are safe. Reload the page to carry on.</p>
-        <button onClick={() => { window.location.hash = "#/"; window.location.reload(); }}>Reload Daybook</button>
+        <button onClick={() => { window.location.hash = "#/"; window.location.reload(); }}>Reload TradeBook</button>
       </main>
     );
   }

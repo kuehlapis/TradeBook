@@ -1,13 +1,16 @@
 """Append-only event store: events go in, positions come out via replay."""
 
 import dataclasses
+import hashlib
 import json
+import secrets
 import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -66,6 +69,16 @@ watchlist = Table(
     Column("user_id", Integer, ForeignKey("users.id"), primary_key=True),
     Column("symbol", String, primary_key=True),
     Column("hidden", Boolean, nullable=False, server_default=false()),  # held, but taken off the list
+)
+
+telegram = Table(  # one row per user who has asked for a link
+    "telegram",
+    metadata,
+    Column("user_id", Integer, ForeignKey("users.id"), primary_key=True),
+    Column("chat_id", BigInteger, unique=True),  # null until the link is opened
+    Column("session_version", Integer, nullable=False),  # as for sessions: a new password ends the connection
+    Column("code_hash", String, unique=True),
+    Column("code_expires", DateTime(timezone=True)),
 )
 
 companies = Table(  # filled by its migration, only to match misspelled searches
@@ -231,6 +244,50 @@ def remove(conn: Connection, user_id: int, trade_id: str) -> None:
     conn.execute(insert(trade_events).values(row))
     # Journal entries about it are the user's own writing, so they stay, without the link.
     conn.execute(update(journal).where(journal.c.user_id == user_id, journal.c.trade_id == trade_id).values(trade_id=None))
+
+
+def _hash(code: str) -> str:
+    return hashlib.sha256(code.encode()).hexdigest()
+
+
+def start_telegram(conn: Connection, user_id: int, session_version: int) -> str:
+    """A code that connects one chat to this user, once, in the next 10 minutes. Any chat connected before is dropped."""
+    code = secrets.token_urlsafe(24)
+    row = {
+        "chat_id": None,
+        "session_version": session_version,
+        "code_hash": _hash(code),
+        "code_expires": func.now() + timedelta(minutes=10),
+    }
+    new = pg_insert(telegram).values(user_id=user_id, **row)
+    conn.execute(new.on_conflict_do_update(index_elements=["user_id"], set_=row))
+    return code
+
+
+def finish_telegram(conn: Connection, code: str, chat_id: int) -> bool:
+    valid = (telegram.c.code_hash == _hash(code), telegram.c.code_expires > func.now())
+    user_id = conn.execute(select(telegram.c.user_id).where(*valid).with_for_update()).scalar()
+    if user_id is None:
+        return False
+    conn.execute(delete(telegram).where(telegram.c.chat_id == chat_id, telegram.c.user_id != user_id))  # one account per chat
+    used = {"chat_id": chat_id, "code_hash": None, "code_expires": None}
+    conn.execute(update(telegram).where(telegram.c.user_id == user_id).values(used))
+    return True
+
+
+def telegram_user(conn: Connection, chat_id: int) -> int | None:
+    same = (telegram.c.user_id == users.c.id, telegram.c.session_version == users.c.session_version)
+    found = select(users.c.id).where(*same, telegram.c.chat_id == chat_id, users.c.must_change_password.is_(False))
+    return conn.execute(found).scalar()
+
+
+def has_telegram(conn: Connection, user_id: int, session_version: int) -> bool:
+    live = (telegram.c.session_version == session_version, telegram.c.chat_id.is_not(None))
+    return conn.execute(select(telegram.c.user_id).where(telegram.c.user_id == user_id, *live)).scalar() is not None
+
+
+def stop_telegram(conn: Connection, user_id: int) -> None:
+    conn.execute(delete(telegram).where(telegram.c.user_id == user_id))
 
 
 def find_similar(conn: Connection, text: str) -> list[dict[str, str]]:
