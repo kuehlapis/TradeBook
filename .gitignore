@@ -217,8 +217,7 @@ marimo/_lsp/
 __marimo__/
 
 # Frontend
-web/node_modules/
-web/dist/
+frontend/dist/
 
 # Terraform
 infra/.terraform/
@@ -228,3 +227,5 @@ infra/*.tfvars
 **/.terraform/
 *.tfstate
 *.tfstate.*
+.neon
+node_modules/

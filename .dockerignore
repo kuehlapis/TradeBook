@@ -1,9 +1,9 @@
-.venv
+**/.venv
 .git
 **/node_modules
-web/dist
+**/dist
 **/__pycache__
-.*_cache
-.hypothesis
-.coverage
-.env
+**/.*_cache
+**/.hypothesis
+**/.coverage
+**/.env

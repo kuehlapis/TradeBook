@@ -17,13 +17,22 @@ export default function App() {
 
   if (user === undefined) return <main className="center">Loading…</main>;
   if (user === null) return <SignIn onSignedIn={setUser} />;
-  return <Dashboard user={user} onSignOut={() => api("/auth/logout", { method: "POST" }).then(() => setUser(null))} />;
+  if (user.must_change_password)
+    return (
+      <main className="center">
+        <h1>Choose a new password</h1>
+        <p className="muted">Your password was reset. Enter the temporary one, then pick your own.</p>
+        <ChangePassword onChanged={setUser} />
+      </main>
+    );
+  return <Dashboard user={user} onUser={setUser} onSignOut={() => api("/auth/logout", { method: "POST" }).then(() => setUser(null))} />;
 }
 
 function SignIn({ onSignedIn }: { onSignedIn: (u: User) => void }) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [invite, setInvite] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const registering = mode === "register";
@@ -33,7 +42,7 @@ function SignIn({ onSignedIn }: { onSignedIn: (u: User) => void }) {
     setBusy(true);
     setError("");
     try {
-      onSignedIn(await api<User>(`/auth/${mode}`, { method: "POST", body: JSON.stringify({ email, password }) }));
+      onSignedIn(await api<User>(`/auth/${mode}`, { method: "POST", body: JSON.stringify(registering ? { email, password, invite } : { email, password }) }));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -58,7 +67,10 @@ function SignIn({ onSignedIn }: { onSignedIn: (u: User) => void }) {
             onChange={(e) => setPassword(e.target.value)}
           />
         </label>
-        <button type="submit" disabled={busy}>{busy ? "�" : registering ? "Create account" : "Sign in"}</button>
+        {registering && (
+          <label>Invite code<input autoComplete="off" value={invite} onChange={(e) => setInvite(e.target.value)} /></label>
+        )}
+        <button type="submit" disabled={busy}>{busy ? "…" : registering ? "Create account" : "Sign in"}</button>
         {error && <p className="error" role="alert">{error}</p>}
       </form>
       <button className="link" onClick={() => { setMode(registering ? "login" : "register"); setError(""); }}>
@@ -68,9 +80,87 @@ function SignIn({ onSignedIn }: { onSignedIn: (u: User) => void }) {
   );
 }
 
-function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
+function ChangePassword({ onChanged }: { onChanged: (u: User) => void }) {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      onChanged(await api<User>("/auth/password", { method: "POST", body: JSON.stringify({ current, new: next }) }));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="auth-form">
+      <label>Current password<input required type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} /></label>
+      <label>New password (8+ characters)<input required type="password" minLength={8} autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} /></label>
+      <button type="submit" disabled={busy}>{busy ? "…" : "Change password"}</button>
+      {error && <p className="error" role="alert">{error}</p>}
+    </form>
+  );
+}
+
+function Admin() {
+  const [email, setEmail] = useState("");
+  const [result, setResult] = useState<{ label: string; secret: string } | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function run(action: () => Promise<{ label: string; secret: string }>) {
+    setBusy(true);
+    setResult(null);
+    setError("");
+    try {
+      setResult(await action());
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const invite = () =>
+    run(async () => {
+      const r = await api<{ code: string }>("/admin/invites", { method: "POST" });
+      return { label: "Invite code (works once, expires in 7 days)", secret: r.code };
+    });
+
+  function reset(e: React.FormEvent) {
+    e.preventDefault();
+    if (!confirm(`Reset the password for ${email}? They will be signed out everywhere.`)) return;
+    run(async () => {
+      const r = await api<{ temporary_password: string }>("/admin/reset-password", { method: "POST", body: JSON.stringify({ email }) });
+      return { label: `Temporary password for ${email}`, secret: r.temporary_password };
+    });
+  }
+
+  return (
+    <section>
+      <h2>Admin</h2>
+      <form onSubmit={reset} className="trade-form">
+        <button type="button" disabled={busy} onClick={invite}>Create invite code</button>
+        <label className="wide">User's email<input required type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
+        <button type="submit" disabled={busy}>Reset password</button>
+      </form>
+      <div role="status">{result && <p>{result.label}: <code>{result.secret}</code> <small>Copy it now. It won't be shown again.</small></p>}</div>
+      {error && <p className="error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+function Dashboard({ user, onUser, onSignOut }: { user: User; onUser: (u: User) => void; onSignOut: () => void }) {
   const [positions, setPositions] = useState<Position[]>([]);
   const [trades, setTrades] = useState<TradeRow[]>([]);
+  const [changing, setChanging] = useState(false);
   const [updated, setUpdated] = useState<Date | null>(null);
   const [error, setError] = useState("");
 
@@ -102,8 +192,12 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
       <header>
         <h1>Portfolio</h1>
         <span className="muted">{user.email}</span>
+        <button className="link" aria-expanded={changing} onClick={() => setChanging(!changing)}>Change password</button>
         <button className="link" onClick={onSignOut}>Sign out</button>
       </header>
+
+      {changing && <ChangePassword onChanged={(u) => { onUser(u); setChanging(false); }} />}
+      {user.is_admin && <Admin />}
 
       <TradeForm onSaved={refresh} />
 

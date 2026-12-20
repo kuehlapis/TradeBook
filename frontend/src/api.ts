@@ -8,7 +8,7 @@ export type TradeRow = {
   id: string; ts: string; account: string; symbol: string; side: "BUY" | "SELL";
   quantity: string; price: string; fee: string; currency: string; notes: string;
 };
-export type User = { id: number; email: string; name: string };
+export type User = { id: number; email: string; name: string; is_admin: boolean; must_change_password: boolean };
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {

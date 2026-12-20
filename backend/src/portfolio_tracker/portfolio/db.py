@@ -1,12 +1,28 @@
 """Append-only event store: events go in, positions come out via replay."""
 
 import dataclasses
+import hashlib
 import json
-from datetime import datetime
+import secrets
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, MetaData, String, Table, func, insert, select
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    false,
+    func,
+    insert,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Connection
@@ -24,7 +40,20 @@ users = Table(
     Column("password_hash", String, nullable=False),
     Column("name", String, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("is_admin", Boolean, nullable=False, server_default=false()),  # set only by SQL, never through the API
+    Column("must_change_password", Boolean, nullable=False, server_default=false()),
+    Column("session_version", Integer, nullable=False, server_default="0"),  # bumping it ends every existing session
 )
+
+invites = Table(
+    "invites",
+    metadata,
+    Column("code_hash", String, primary_key=True),  # only the hash: a leaked table can't be used to register
+    Column("created_by", Integer, ForeignKey("users.id"), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("used_at", DateTime(timezone=True)),
+)
+INVITE_LIFETIME = timedelta(days=7)
 
 trade_events = Table(
     "trade_events",
@@ -82,8 +111,47 @@ def find_login(conn: Connection, email: str) -> tuple[int, str] | None:
 
 
 def get_user(conn: Connection, user_id: int) -> dict[str, Any] | None:
-    row = conn.execute(select(users.c.id, users.c.email, users.c.name).where(users.c.id == user_id)).mappings().first()
+    columns = (users.c.id, users.c.email, users.c.name, users.c.is_admin, users.c.must_change_password, users.c.session_version)
+    row = conn.execute(select(*columns).where(users.c.id == user_id)).mappings().first()
     return dict(row) if row else None
+
+
+def has_users(conn: Connection) -> bool:
+    return conn.execute(select(users.c.id).limit(1)).first() is not None
+
+
+def set_password(conn: Connection, user_id: int, password_hash: str, must_change: bool) -> None:
+    """Also signs the user out everywhere."""
+    conn.execute(
+        update(users)
+        .where(users.c.id == user_id)
+        .values(password_hash=password_hash, must_change_password=must_change, session_version=users.c.session_version + 1)
+    )
+
+
+def _hash_code(code: str) -> str:
+    return hashlib.sha256(code.encode()).hexdigest()  # fast hash is fine: codes are long and random, unlike passwords
+
+
+def create_invite(conn: Connection, admin_id: int) -> str:
+    code = secrets.token_urlsafe(12)
+    conn.execute(insert(invites).values(code_hash=_hash_code(code), created_by=admin_id))
+    return code
+
+
+def use_invite(conn: Connection, code: str) -> bool:
+    """Claims the code. One UPDATE, so two people can't both use it; a rollback frees it again."""
+    stmt = (
+        update(invites)
+        .where(
+            invites.c.code_hash == _hash_code(code),
+            invites.c.used_at.is_(None),
+            invites.c.created_at > func.now() - INVITE_LIFETIME,
+        )
+        .values(used_at=func.now())
+        .returning(invites.c.code_hash)
+    )
+    return conn.execute(stmt).first() is not None
 
 
 # Every event read and write takes user_id: that is the only thing keeping users' data apart.

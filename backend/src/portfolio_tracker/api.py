@@ -1,6 +1,7 @@
 """HTTP API: email + password sign-in, trade journal, positions with live P&L. Serves the built frontend too."""
 
 import os
+import secrets
 import time
 import uuid
 from collections import defaultdict
@@ -22,7 +23,7 @@ from portfolio_tracker.passwords import DUMMY_HASH, hash_password, verify_passwo
 from portfolio_tracker.portfolio import db
 from portfolio_tracker.portfolio.models import PortfolioError, Side, Trade
 
-WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
+WEB_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 
 
 class TradeIn(BaseModel):
@@ -46,6 +47,16 @@ class Register(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=200)
     name: str = Field(default="", max_length=100)
+    invite: str = Field(default="", max_length=100)
+
+
+class ChangePassword(BaseModel):
+    current: str = Field(min_length=1, max_length=200)
+    new: str = Field(min_length=8, max_length=200)
+
+
+class ResetPassword(BaseModel):
+    email: EmailStr
 
 
 MAX_FAILED_LOGINS = 5
@@ -74,13 +85,31 @@ def create_app(
         max_age=14 * 24 * 3600,
     )
 
-    def current_user(request: Request) -> int:
+    def session_user(request: Request) -> dict[str, Any]:
         user_id = request.session.get("user_id")
         if not isinstance(user_id, int):
             raise HTTPException(401, "Not signed in")
-        return user_id
+        with engine.connect() as conn:
+            user = db.get_user(conn, user_id)
+        if user is None or user["session_version"] != request.session.get("version", 0):  # 0: cookies from before versions
+            raise HTTPException(401, "Not signed in")
+        return user
+
+    SessionUser = Annotated[dict[str, Any], Depends(session_user)]
+
+    def current_user(user: SessionUser) -> int:
+        if user["must_change_password"]:
+            raise HTTPException(403, "Choose a new password first")
+        return int(user["id"])
 
     User = Annotated[int, Depends(current_user)]
+
+    def admin_user(user: SessionUser, user_id: User) -> int:
+        if not user["is_admin"]:
+            raise HTTPException(403, "Admins only")
+        return user_id
+
+    Admin = Annotated[int, Depends(admin_user)]
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -89,24 +118,18 @@ def create_app(
     # shortcut: failed-login counts live in this process's memory; move to Redis if you run several app instances.
     failed_logins: dict[str, list[float]] = defaultdict(list)
 
-    def start_session(request: Request, user_id: int) -> None:
+    def start_session(request: Request, user_id: int) -> dict[str, Any]:
+        with engine.connect() as conn:
+            user = db.get_user(conn, user_id)
+        if user is None:
+            raise HTTPException(401, "Not signed in")
         request.session.clear()  # fresh session on login
         request.session["user_id"] = user_id
+        request.session["version"] = user["session_version"]
+        return user
 
-    @app.post("/api/auth/register", status_code=201)
-    def register(body: Register, request: Request) -> dict[str, Any]:
-        email = body.email.lower()
-        name = body.name.strip() or email
-        with engine.begin() as conn:
-            user_id = db.create_user(conn, email, name, hash_password(body.password))
-        if user_id is None:
-            raise HTTPException(409, "That email is already registered. Sign in instead.")
-        start_session(request, user_id)
-        return {"id": user_id, "email": email, "name": name}
-
-    @app.post("/api/auth/login")
-    def login(body: Login, request: Request) -> dict[str, Any]:
-        email = body.email.lower()
+    def check_password(email: str, password: str) -> int:
+        """Returns the user's id, or raises. Repeated failures lock the email for a while."""
         now = time.monotonic()
         recent = [t for t in failed_logins[email] if now - t < LOCKOUT_SECONDS]
         failed_logins[email] = recent
@@ -115,15 +138,39 @@ def create_app(
         with engine.connect() as conn:
             found = db.find_login(conn, email)
         # Always run one hash check, so an unknown email takes as long as a wrong password.
-        ok = verify_password(body.password, found[1] if found else DUMMY_HASH) and found is not None
+        ok = verify_password(password, found[1] if found else DUMMY_HASH) and found is not None
         if not ok or found is None:
             recent.append(now)
             raise HTTPException(401, "Wrong email or password")  # same message for both: don't reveal which emails exist
         failed_logins.pop(email, None)
-        start_session(request, found[0])
-        with engine.connect() as conn:
-            user = db.get_user(conn, found[0])
-        return user or {}
+        return found[0]
+
+    @app.post("/api/auth/register", status_code=201)
+    def register(body: Register, request: Request) -> dict[str, Any]:
+        email = body.email.lower()
+        name = body.name.strip() or email
+        with engine.begin() as conn:  # raising in here rolls back, so a failed sign-up doesn't use up the code
+            # The very first account needs no code: nobody exists yet to create one.
+            # Checked before the email, so people without a code can't find out who has an account.
+            if db.has_users(conn) and not db.use_invite(conn, body.invite.strip()):
+                raise HTTPException(403, "That invite code is missing, used or expired. Ask the admin for a new one.")
+            user_id = db.create_user(conn, email, name, hash_password(body.password))
+            if user_id is None:
+                raise HTTPException(409, "That email is already registered. Sign in instead.")
+        return start_session(request, user_id)
+
+    @app.post("/api/auth/login")
+    def login(body: Login, request: Request) -> dict[str, Any]:
+        return start_session(request, check_password(body.email.lower(), body.password))
+
+    @app.post("/api/auth/password")
+    def change_password(body: ChangePassword, user: SessionUser, request: Request) -> dict[str, Any]:
+        if body.new == body.current:
+            raise HTTPException(422, "Choose a password different from the current one")
+        check_password(user["email"], body.current)
+        with engine.begin() as conn:
+            db.set_password(conn, user["id"], hash_password(body.new), must_change=False)
+        return start_session(request, user["id"])
 
     @app.post("/api/auth/logout")
     def logout(request: Request) -> dict[str, str]:
@@ -131,12 +178,28 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/api/me")
-    def me(user_id: User) -> dict[str, Any]:
-        with engine.connect() as conn:
-            user = db.get_user(conn, user_id)
-        if user is None:
-            raise HTTPException(401, "Not signed in")
+    def me(user: SessionUser) -> dict[str, Any]:
         return user
+
+    @app.post("/api/admin/invites", status_code=201)
+    def create_invite(admin_id: Admin) -> dict[str, str]:
+        with engine.begin() as conn:
+            return {"code": db.create_invite(conn, admin_id)}
+
+    @app.post("/api/admin/reset-password")
+    def reset_password(body: ResetPassword, admin_id: Admin) -> dict[str, str]:
+        email = body.email.lower()
+        temporary = secrets.token_urlsafe(12)
+        with engine.begin() as conn:
+            found = db.find_login(conn, email)
+            target = db.get_user(conn, found[0]) if found else None
+            if target is None:
+                raise HTTPException(404, "No account with that email")
+            if target["is_admin"]:
+                raise HTTPException(403, "Admin passwords can't be reset here")
+            db.set_password(conn, target["id"], hash_password(temporary), must_change=True)
+        failed_logins.pop(email, None)  # unlock them too
+        return {"temporary_password": temporary}
 
     @app.post("/api/trades", status_code=201)
     def add_trade(body: TradeIn, user_id: User) -> dict[str, Any]:
