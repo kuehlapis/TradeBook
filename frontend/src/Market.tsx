@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type Index, type Market as MarketData, type Story, type Watchlist } from "./api";
+import { api, type Index, type Market as MarketData, type NewsFeed, type Story, type Watchlist } from "./api";
 // Photo: "Pink mountain sunset" by Simon Berger, CC0 (no credit required).
 // https://commons.wikimedia.org/wiki/File:Altmünster_-_Pink_mountain_sunset.jpg
 import dusk from "./assets/dusk.jpg";
+import { EarningsSoon } from "./Earnings";
 import { fmt, signed, tone } from "./format";
+import { Menu } from "./Menu";
 
 
 const RANGES = { "1M": 1, "3M": 3, "1Y": 12 } as const;
@@ -67,10 +69,24 @@ export function Home({ intro }: { intro: React.ReactNode }) {
   );
 }
 
-// The page people land on after signing in: the stocks they hold or starred and news about those, then the ones everyone sees.
-export function Markets() {
+export const NEWS = "#/news"; // a tab of the markets page
+
+export function Markets({ news }: { news: boolean }) {
+  return (
+    <>
+      <h1>Markets</h1>
+      <nav className="tabs" aria-label="Markets">
+        <a href="#/" aria-current={news ? undefined : "page"}>Watchlist</a>
+        <a href={NEWS} aria-current={news ? "page" : undefined}>News</a>
+      </nav>
+      {news ? <NewsTab /> : <WatchlistTab />}
+    </>
+  );
+}
+
+// The page people land on after signing in: the stocks they hold or starred. Until there are any, the largest US ones to pick from.
+function WatchlistTab() {
   const [data, setData] = useState<MarketData | null>(null);
-  const [starred, setStarred] = useState<string[]>([]);
   const [feed, setFeed] = useState<Watchlist | null>(null);
   const [error, setError] = useState("");
   const [starError, setStarError] = useState("");
@@ -78,75 +94,139 @@ export function Markets() {
   const load = useCallback(() => {
     setError("");
     Promise.all([api<MarketData>("/market"), api<Watchlist>("/watchlist")])
-      .then(([market, own]) => { setStarred(own.symbols); setFeed(own); setData(market); })
+      .then(([market, own]) => { setFeed(own); setData(market); })
       .catch((e: Error) => setError(e.message));
   }, []);
   useEffect(load, [load]);
 
+  if (error) return <Failed error={error} retry={load} />;
+  if (!data || !feed) return loading;
+  const { symbols: own, held } = feed;
+
   async function toggleStar(symbol: string) {
-    const on = !starred.includes(symbol);
     setStarError("");
     try {
-      await api(`/watchlist/${encodeURIComponent(symbol)}`, { method: on ? "PUT" : "DELETE" });
-      setStarred((now) => (on ? [...now, symbol] : now.filter((s) => s !== symbol)));
-      load(); // prices and news for the new list
+      await api(`/watchlist/${encodeURIComponent(symbol)}`, { method: own.includes(symbol) ? "DELETE" : "PUT" });
+      load();
     } catch (e) {
       setStarError((e as Error).message);
     }
   }
 
-  if (error || !data || !feed) return <><h1>Markets</h1>{error ? <Failed error={error} retry={load} /> : loading}</>;
   const vix = data.indices.find(isVix);
-  const listed = data.indices.filter((i) => !isVix(i));
-  const known = [...feed.indices, ...listed.filter((i) => !feed.indices.some((f) => f.symbol === i.symbol))];
-  const own = known.filter((i) => !isVix(i) && (feed.held.includes(i.symbol) || starred.includes(i.symbol)));
-  const added = own.filter((i) => starred.includes(i.symbol) && !listed.some((l) => l.symbol === i.symbol));
-  const markets = [...added, ...listed];
-  const news = own.length > 0 && feed.news.length > 0 ? <News news={feed.news} title="News about your stocks" /> : <News news={data.news} />;
+  const rows = own.length > 0 ? feed.indices : data.indices.filter((i) => !isVix(i));
+  const missing = own.filter((s) => !feed.indices.some((i) => i.symbol === s));
   return (
     <>
-      <h1>Markets</h1>
-      <FindMarket starred={starred} onAdd={toggleStar} />
-      {starError && <p className="error" role="alert">Couldn’t save that star: {starError}</p>}
+      {starError && <p className="error" role="alert">Couldn’t update your watchlist: {starError}</p>}
       {vix && <section><MoodFlag vix={vix} /></section>}
-      {own.length > 0 && (
-        <section>
-          <div className="section-head"><h2>Your stocks</h2><span className="muted">The ones you hold or starred</span></div>
-          <ul className="tiles card">
-            {own.map((i) => (
-              <li key={i.symbol}>
-                <a href={feed.held.includes(i.symbol) ? `#/stock/${encodeURIComponent(i.symbol)}` : link(i.symbol)}>
-                  <span className="muted">{i.name}</span>
-                  <strong>{level(i.points[i.points.length - 1].close)}</strong>
-                  <span className={tone(dayChange(i))}>{signed(dayChange(i))}%</span>
-                  <Sparkline index={i} />
-                </a>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      {own.length > 0 && news}
+      {own.length > 0 && <EarningsSoon watched={own.join()} />}
       <section>
-        <div className="section-head">
-          <h2>{added.length > 0 ? "US stocks and ones you added" : "US stocks"}</h2>
-          <span className="muted">The largest US companies and the Nasdaq. Star one to keep it at the top.</span>
+        <div className="filter">
+          <h2>{own.length > 0 ? "Watchlist" : "Start your watchlist"}</h2>
+          <FindMarket added={own} onAdd={toggleStar} />
+          <Menu name="About this list">
+            <p>Stocks you hold are added for you. Search to add others, and press a star to remove one.</p>
+            <p>Small charts show the last month. Colours and changes are for the latest trading day.</p>
+          </Menu>
         </div>
-        {markets.length === 0 ? noPrices : <div className="card">
+        {own.length === 0 && <p className="muted">These are the largest US companies and the Nasdaq. Star the ones you want to follow, or search for others.</p>}
+        {rows.length === 0 ? noPrices : <div className="card">
           <ul className="indices">
-            {markets.map((i) => (
+            {rows.map((i) => (
               <li key={i.symbol}>
-                <a className="row" href={link(i.symbol)}><RowCells index={i} /></a>
-                <button className="star" aria-pressed={starred.includes(i.symbol)} aria-label={`Star ${i.name}`} onClick={() => toggleStar(i.symbol)}>
+                <a className="row" href={held.includes(i.symbol) ? `#/stock/${encodeURIComponent(i.symbol)}` : link(i.symbol)}><RowCells index={i} /></a>
+                <button className="star" aria-pressed={own.includes(i.symbol)} aria-label={`Star ${i.name}`} onClick={() => toggleStar(i.symbol)}>
                   <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z" /></svg>
                 </button>
               </li>
             ))}
           </ul>
-          {sparkNote}
         </div>}
+        {missing.length > 0 && <p className="muted">No price right now for {missing.join(", ")}.</p>}
       </section>
-      {own.length === 0 && news}
+    </>
+  );
+}
+
+const STORIES = 18; // shown at first, and added by each "Show more"
+
+function NewsTab() {
+  const [feed, setFeed] = useState<NewsFeed | null>(null);
+  const [filtering, setFiltering] = useState(false);
+  const [general, setGeneral] = useState(false);
+  const [hidden, setHidden] = useState<string[]>([]); // on the watchlist, but unticked here
+  const [shown, setShown] = useState(STORIES);
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
+  const [changeError, setChangeError] = useState("");
+  const filterButton = useRef<HTMLButtonElement>(null);
+  const filterBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const away = (e: PointerEvent) => { if (!filterBox.current?.contains(e.target as Node)) setFiltering(false); };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, []);
+
+  const load = useCallback(() => {
+    setError("");
+    return api<NewsFeed>("/news").then(setFeed).catch((e: Error) => setError(e.message));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function change(method: "PUT" | "DELETE", symbol: string) {
+    setChangeError("");
+    setStatus(method === "PUT" ? `Adding ${symbol}…` : `Removing ${symbol}…`);
+    try {
+      await api(`/watchlist/${encodeURIComponent(symbol)}`, { method });
+      setHidden((now) => now.filter((s) => s !== symbol));
+      await load();
+      setStatus(method === "PUT" ? `Added ${symbol} to your watchlist.` : `Removed ${symbol} from your watchlist.`);
+    } catch (e) {
+      setStatus("");
+      setChangeError((e as Error).message);
+    }
+  }
+  function add(symbol: string) {
+    setFiltering(false); // done: back to the news
+    filterButton.current?.focus();
+    change("PUT", symbol);
+  }
+
+  if (error) return <Failed error={error} retry={load} />;
+  if (!feed) return loading;
+  const own = feed.tracked.map((t) => t.symbol);
+  const everything = general || own.length === 0;
+  const ticked = feed.tracked.filter((t) => !hidden.includes(t.symbol));
+  const stories = feed.news.filter((n) => n.symbols.some((s) => !hidden.includes(s) && (everything || own.includes(s))));
+  const names = ticked.map((t) => (t.symbol.startsWith("^") ? t.name : t.symbol));
+  const title = everything ? (hidden.length === 0 ? "All news" : "General market news") : hidden.length === 0 ? "News about your watchlist" : names.length === 0 ? "No stocks ticked" : names.length <= 4 ? `News about ${names.join(", ")}` : `News about ${names.length} stocks`;
+  return (
+    <>
+      {own.length === 0 && <p className="muted">Your watchlist is empty, so this is general market news. Press Filter to add stocks to follow.</p>}
+      <News news={stories.slice(0, shown)} title={title} tags={own} empty={ticked.length === 0 && !everything ? "Tick at least one stock in the filter to see its news." : undefined} action={<>
+        <div className="menu" ref={filterBox} onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) { setFiltering(false); filterButton.current?.focus(); } }} onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setFiltering(false); }}>
+          <button type="button" className="secondary" ref={filterButton} aria-expanded={filtering} aria-controls="news-filter" onClick={() => setFiltering(!filtering)}>Filter</button>
+          {filtering && (
+            <div className="filter-panel" id="news-filter">
+              <FindMarket added={own} onAdd={add} />
+              <ul className="indices">
+                {feed.tracked.map((t) => (
+                  <li key={t.symbol}>
+                    <label className="pick"><input type="checkbox" checked={!hidden.includes(t.symbol)} onChange={(e) => { setShown(STORIES); setHidden(e.target.checked ? hidden.filter((s) => s !== t.symbol) : [...hidden, t.symbol]); }} />{t.name}{t.name !== t.symbol && !t.symbol.startsWith("^") && <span className="muted">{t.symbol}</span>}</label>
+                    <button type="button" className="link" aria-label={`Remove ${t.name}`} onClick={() => change("DELETE", t.symbol)}>Remove</button>
+                  </li>
+                ))}
+                <li><label className="pick"><input type="checkbox" checked={everything} disabled={own.length === 0} onChange={(e) => { setShown(STORIES); setGeneral(e.target.checked); }} />General market news</label></li>
+              </ul>
+            </div>
+          )}
+        </div>
+        <p className="muted" role="status">{status}</p>
+      </>}>
+        {changeError && <p className="error" role="alert">Couldn’t change your watchlist: {changeError}</p>}
+      </News>
+      {stories.length > shown && <button className="secondary" onClick={() => setShown(shown + STORIES)}>Show more</button>}
     </>
   );
 }
@@ -160,7 +240,7 @@ function RowCells({ index }: { index: Index }) {
       <span>{index.name}{!index.symbol.startsWith("^") && <span className="muted"> {index.symbol}</span>}</span>
       <Sparkline index={index} />
       <span>{level(index.points[index.points.length - 1].close)}</span>
-      <span className={tone(change)}>{signed(change)}%</span>
+      <span className={changeTone(index, change ?? 0)}>{signed(change)}%</span>
     </>
   );
 }
@@ -199,35 +279,61 @@ export const VixNote = () => (
   <p className="muted">The VIX shows how much investors expect the S&amp;P 500 to swing over the next 30 days. As a rule of thumb, under 15 is calm, 15 to 25 is normal, 25 to 35 is nervous, and 35 or more is fearful.</p>
 );
 
-function FindMarket({ starred, onAdd }: { starred: string[]; onAdd: (symbol: string) => void }) {
+type Match = { symbol: string; name: string };
+
+// Shows matches while you type. Picking one, pressing Escape or clicking elsewhere closes them.
+function FindMarket({ added, onAdd }: { added: string[]; onAdd: (symbol: string) => void }) {
   const [text, setText] = useState("");
-  const [found, setFound] = useState<{ symbol: string; name: string }[] | null>(null);
+  const [found, setFound] = useState<Match[] | null>(null); // null = closed
+  const [active, setActive] = useState(0);
   const [status, setStatus] = useState("");
-  async function search(e: React.FormEvent) {
-    e.preventDefault();
-    setStatus("Searching…");
+  const query = text.trim();
+
+  useEffect(() => {
     setFound(null);
-    try {
-      const rows = await api<{ symbol: string; name: string }[]>(`/search?q=${encodeURIComponent(text.trim())}`);
-      setFound(rows);
-      setStatus(rows.length ? "" : "Nothing found. Try a shorter name or the Yahoo symbol, such as TSLA or ^STI.");
-    } catch (err) {
-      setStatus((err as Error).message);
-    }
+    setStatus("");
+    if (query.length < 2) return;
+    let current = true; // false once more is typed, so a slow early answer can't replace a later one
+    const wait = setTimeout(() => {
+      setStatus("Searching…");
+      api<Match[]>(`/search?q=${encodeURIComponent(query)}`)
+        .then((rows) => {
+          if (!current) return;
+          setFound(rows);
+          setActive(Math.max(0, rows.findIndex((r) => !added.includes(r.symbol))));
+          setStatus(rows.length ? "" : "Nothing found. Try a shorter name or the Yahoo symbol, such as TSLA or ^STI.");
+        })
+        .catch((e: Error) => { if (current) setStatus(e.message); });
+    }, 250);
+    return () => { current = false; clearTimeout(wait); };
+  }, [query]); // not `added`: a change there must not reopen the list
+
+  function pick(match: Match | undefined) {
+    if (!match || added.includes(match.symbol)) return;
+    setText("");
+    setFound(null);
+    onAdd(match.symbol);
   }
+  function onKeyDown(e: React.KeyboardEvent) {
+    if (!found?.length) return;
+    const move = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (move) setActive((active + move + found.length) % found.length);
+    else if (e.key === "Enter") pick(found[active]);
+    else if (e.key === "Escape") setFound(null);
+    else return;
+    e.preventDefault();
+  }
+  const open = Boolean(found?.length);
   return (
-    <div className="find">
-      <form onSubmit={search}>
-        <label>Find a stock or market<input required minLength={2} maxLength={40} value={text} onChange={(e) => setText(e.target.value)} placeholder="Tesla" /></label>
-        <button type="submit" className="secondary">Search</button>
-      </form>
-      <p role="status">{status}</p>
+    <div className="find" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFound(null); }}>
+      <input type="search" aria-label="Add a stock or market" role="combobox" aria-expanded={open} aria-controls="matches" aria-autocomplete="list" aria-activedescendant={open ? `match-${active}` : undefined} autoComplete="off" maxLength={40} placeholder="Search to add a stock or market" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKeyDown} />
+      <p className="options" role="status">{status}</p>
       {found && found.length > 0 && (
-        <ul className="indices">
-          {found.map((f) => (
-            <li key={f.symbol}>
-              <span>{f.name} <span className="muted">{f.symbol}</span></span>
-              <button type="button" className="secondary" disabled={starred.includes(f.symbol)} onClick={() => onAdd(f.symbol)}>{starred.includes(f.symbol) ? "Added" : "Add"}</button>
+        <ul className="options" id="matches" role="listbox" aria-label="Matches">
+          {found.map((f, i) => (
+            // mousedown would take the focus from the box and close the list before the click lands
+            <li key={f.symbol} id={`match-${i}`} role="option" aria-selected={i === active} aria-disabled={added.includes(f.symbol)} onMouseDown={(e) => e.preventDefault()} onPointerEnter={() => setActive(i)} onClick={() => pick(f)}>
+              <span>{f.name}</span><span className="muted">{added.includes(f.symbol) ? "Added" : f.symbol}</span>
             </li>
           ))}
         </ul>
@@ -268,20 +374,22 @@ function Indices({ indices }: { indices: Index[] }) {
   );
 }
 
-function News({ news, title }: { news: Story[]; title?: string }) {
+// tags: symbols to name beside the stories about them.
+function News({ news, title = "Latest news", tags = [], empty = "No headlines right now. Please check back in a few minutes.", action, children }: { news: Story[]; title?: string; tags?: string[]; empty?: string; action?: React.ReactNode; children?: React.ReactNode }) {
   return (
     <section>
-      <div className="section-head"><h2>{title ?? "Latest news"}</h2></div>
+      <div className={action ? "filter" : "section-head"}><h2>{title}</h2>{action}</div>
+      {children}
       <div className="card">
       {news.length === 0 ? (
-        <p className="muted">No headlines right now. Please check back in a few minutes.</p>
+        <p className="muted">{empty}</p>
       ) : (
         <ul className="news">
           {news.map((n) => (
             <li key={n.url}>
               <div>
                 <a href={n.url} target="_blank" rel="noopener noreferrer">{n.title}</a>
-                <span className="muted">{title && !n.symbol.startsWith("^") && <strong>{n.symbol} </strong>}{n.source}, {new Date(n.published).toLocaleDateString(undefined, { dateStyle: "medium" })}</span>
+                <span className="muted">{n.symbols.filter((s) => tags.includes(s) && !s.startsWith("^")).map((s) => <strong key={s}>{s} </strong>)}{n.source}, {new Date(n.published).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span>
               </div>
               {/* A picture that will not load is hidden, leaving a plain headline. */}
               {n.image && <img src={n.image} alt="" width={96} height={72} loading="lazy" referrerPolicy="no-referrer" onError={(e) => { e.currentTarget.hidden = true; }} />}

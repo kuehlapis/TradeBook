@@ -1,27 +1,31 @@
 """HTTP API: email + password sign-in, trade journal, positions with live P&L. Serves the built frontend too."""
 
+import logging
 import os
 import secrets
 import time
 import uuid
 from collections import defaultdict
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, Form, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
 from sqlalchemy import Connection, Engine, create_engine
+from sqlalchemy.exc import OperationalError
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from portfolio_tracker import history, market, prices, screenshots
 from portfolio_tracker.passwords import DUMMY_HASH, hash_password, verify_password
 from portfolio_tracker.portfolio import db
+from portfolio_tracker.portfolio.engine import PortfolioEngine
 from portfolio_tracker.portfolio.models import PortfolioError, Side, Trade
 from portfolio_tracker.portfolio.performance import History, Holding, measure, net
 
@@ -31,14 +35,22 @@ WEB_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 CandleSize = Literal["5m", "15m", "30m", "1h", "1D", "1W", "1M"]
 
 
-class TradeIn(BaseModel):
+class Line(BaseModel):
     symbol: str = Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9.\-^=]+$")
-    side: Side
     quantity: Decimal = Field(gt=0, max_digits=20, decimal_places=8)
+    currency: Literal["USD", "SGD"] = "USD"
+    account: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]  # the broker it is at
+
+
+class PositionIn(Line):
+    average_cost: Decimal = Field(ge=0, max_digits=20, decimal_places=8)
+    since: date
+
+
+class TradeIn(Line):
+    side: Side
     price: Decimal = Field(ge=0, max_digits=20, decimal_places=8)
     fee: Decimal = Field(default=Decimal(0), ge=0, max_digits=20, decimal_places=8)
-    currency: Literal["USD", "SGD"] = "USD"
-    account: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]  # the broker it was made at
     ts: datetime | None = None  # defaults to now
     notes: str = Field(default="", max_length=2000)
 
@@ -70,12 +82,13 @@ class ResetPassword(BaseModel):
 
 MAX_FAILED_LOGINS = 5
 LOCKOUT_SECONDS = 15 * 60
+logger = logging.getLogger(__name__)
 MAX_WATCHED = 30
-MAX_NEWS_SYMBOLS = 12  # each one is a request to Yahoo
+OPENING = "Opening position"  # the note on a holding added without its trades
 MAX_SIGNUPS = 30  # attempts an hour for the whole site: addresses are easy to fake, a total is not
 SIGNUP_SECONDS = 60 * 60
 
-# Every screenshot costs the site owner money, and anyone can sign up.
+# Reads with the site's own Gemini key cost its owner money, and anyone can sign up. A user's own key has no limit.
 MAX_READS_PER_USER = 5  # a day
 MAX_READS_PER_SITE = 20  # a day
 MAX_SCREENSHOT_BYTES = 3_500_000
@@ -91,7 +104,7 @@ def create_app(
     get_prices: Callable[[set[str]], dict[str, Decimal | None]] = prices.get_prices,
     get_market: Callable[[], dict[str, Any]] = market.get_market,
     get_histories: Callable[[set[str]], dict[str, History | None]] = history.get_histories,
-    read_trades: Callable[[bytes], dict[str, Any]] | None = None,
+    read_picture: Callable[[bytes, str], dict[str, Any]] = screenshots.read_screenshot,
 ) -> FastAPI:
     database_url = database_url or os.environ.get("PT_DATABASE_URL")
     session_secret = session_secret or os.environ.get("PT_SESSION_SECRET")
@@ -99,11 +112,20 @@ def create_app(
         raise RuntimeError("PT_DATABASE_URL is not set")
     if not session_secret or session_secret == "change-me":  # the .env.example value: anyone could forge logins
         raise RuntimeError("PT_SESSION_SECRET must be set to a random value")
-    if read_trades is None and os.environ.get("GEMINI_API_KEY"):  # no key: the feature stays off
-        read_trades = screenshots.read_trades
+    site_key = os.environ.get("GEMINI_API_KEY")  # optional: used for anyone who hasn't entered their own
     engine: Engine = create_engine(database_url, pool_pre_ping=True)
 
     app = FastAPI(title="Daybook")
+
+    @app.exception_handler(OperationalError)
+    def database_down(request: Request, error: OperationalError) -> JSONResponse:
+        logger.error("Database unavailable: %s", type(error.orig).__name__)  # not the message: it can name the server
+        return JSONResponse({"detail": "Daybook can't reach its database right now. Please try again in a minute."}, 503)
+
+    @app.exception_handler(Exception)
+    def unexpected(request: Request, error: Exception) -> JSONResponse:  # the server still logs the full error after this
+        return JSONResponse({"detail": "Something went wrong on our side. Please try again."}, 500)
+
     app.add_middleware(GZipMiddleware)  # a year of prices for every index shrinks a lot
     app.add_middleware(
         SessionMiddleware,
@@ -147,13 +169,21 @@ def create_app(
     def market_overview() -> dict[str, Any]:  # public: the home page shows it before sign-in
         return get_market()
 
-    @app.get("/api/market/{symbol}")
-    def market_candles(symbol: str, size: CandleSize = "1D") -> list[dict[str, Any]]:
+    def check_known(symbol: str) -> None:
         if symbol not in market.list_common():  # only known markets, so this can't be used to fetch anything from Yahoo
             with engine.connect() as conn:
                 if not db.is_watched(conn, symbol):
                     raise HTTPException(404, "That market isn't available")
+
+    @app.get("/api/market/{symbol}")
+    def market_candles(symbol: str, size: CandleSize = "1D") -> list[dict[str, Any]]:
+        check_known(symbol)
         return market.get_candles(symbol, size)
+
+    @app.get("/api/market/{symbol}/earnings")
+    def market_earnings(symbol: str) -> dict[str, Any]:
+        check_known(symbol)
+        return market.get_earnings(symbol)
 
     signups: list[float] = []
     # shortcut: sign-up and failed-login counts live in this process's memory; move to Redis if you run several app instances.
@@ -238,25 +268,30 @@ def create_app(
         failed_logins.pop(email, None)  # unlock them too
         return {"temporary_password": temporary}
 
-    @app.post("/api/trades", status_code=201)
-    def add_trade(body: TradeIn, user_id: User) -> dict[str, Any]:
+    def to_trade(trade_id: str, ts: datetime, body: TradeIn, book: PortfolioEngine) -> Trade:
+        # "tiger" and "Tiger" are one broker: keep the spelling used first, or the holding would split in two.
+        known = {account.lower(): account for account, _ in reversed(book.positions)}
+        return Trade(
+            id=trade_id,
+            ts=ts,
+            account=known.get(body.account.lower(), body.account),
+            symbol=body.symbol.upper(),
+            side=body.side,
+            quantity=body.quantity,
+            price=body.price,
+            currency=body.currency,
+            fee=body.fee,
+            tags=(body.notes,) if body.notes else (),
+        )
+
+    def record(body: TradeIn, user_id: int, opening: bool = False) -> dict[str, Any]:
         try:
             with engine.begin() as conn:
                 book = db.rebuild(conn, user_id)
-                # "tiger" and "Tiger" are one broker: keep the spelling used first, or the holding would split in two.
-                known = {account.lower(): account for account, _ in reversed(book.positions)}
-                trade = Trade(
-                    id=str(uuid.uuid4()),
-                    ts=body.ts or datetime.now(UTC),
-                    account=known.get(body.account.lower(), body.account),
-                    symbol=body.symbol.upper(),
-                    side=body.side,
-                    quantity=body.quantity,
-                    price=body.price,
-                    currency=body.currency,
-                    fee=body.fee,
-                    tags=(body.notes,) if body.notes else (),
-                )
+                trade = to_trade(str(uuid.uuid4()), body.ts or datetime.now(UTC), body, book)
+                held = book.positions.get((trade.account, trade.symbol))
+                if opening and held and held.quantity != 0:
+                    raise HTTPException(409, f"You already have {trade.symbol} at {trade.account}. Log a trade to change it.")
                 # Dry-run on the user's current book first, so a bad trade (e.g. currency mismatch) is never stored.
                 book.apply(trade)
                 db.append(conn, user_id, trade)
@@ -264,30 +299,86 @@ def create_app(
             raise HTTPException(422, str(e)) from e
         return _trade_out(trade)
 
+    @app.post("/api/trades", status_code=201)
+    def add_trade(body: TradeIn, user_id: User) -> dict[str, Any]:
+        return record(body, user_id)
+
+    @app.put("/api/trades/{trade_id}")
+    def edit_trade(trade_id: str, body: TradeIn, user_id: User) -> dict[str, Any]:
+        try:
+            with engine.begin() as conn:
+                events = db.load(conn, user_id)
+                old = next((e for e in events if e.id == trade_id and isinstance(e, Trade)), None)
+                if old is None:
+                    raise HTTPException(404, "That trade isn't one of yours")
+                others = [e for e in events if e.id != trade_id]
+                trade = to_trade(trade_id, body.ts or old.ts, body, PortfolioEngine.replay(others))
+                moved = (trade.symbol, trade.ts) != (old.symbol, old.ts)
+                if moved and old.tags == (OPENING,):
+                    check_opening(trade.symbol, trade.ts)
+                if trade.symbol != old.symbol and any(e["trade_id"] == trade_id for e in db.list_journal(conn, user_id)):
+                    raise HTTPException(409, f"A journal entry about {old.symbol} is linked to this trade. Unlink it first.")
+                PortfolioEngine.replay([*others, trade])  # the rest of the book must still add up
+                if trade != old:
+                    db.correct(conn, user_id, trade)
+        except PortfolioError as e:
+            raise HTTPException(422, str(e)) from e
+        return _trade_out(trade)
+
+    def check_opening(symbol: str, since: date | datetime) -> datetime:
+        """When a holding bought before the user came here may start: midnight at its exchange."""
+        past = get_histories({symbol})[symbol]
+        if past is None:
+            raise HTTPException(422, f"Couldn't check {symbol}. Check the symbol, or try again in a few minutes.")
+        day = since.astimezone(ZoneInfo(past.timezone)).date() if isinstance(since, datetime) else since
+        if day >= past.last_day:  # else its whole profit so far would count as today's
+            raise HTTPException(422, f"Choose a date before {past.last_day}")
+        if late := [split for split, _ in past.splits if split > day]:  # the shares on screen are already split
+            raise HTTPException(422, f"{symbol} split its shares on {max(late)}. Choose that date or a later one.")
+        return past.midnight(day)
+
+    @app.post("/api/positions", status_code=201)
+    def add_position(body: PositionIn, user_id: User) -> dict[str, Any]:
+        """Kept as one purchase at its average cost."""
+        trade = TradeIn(
+            symbol=body.symbol,
+            side=Side.BUY,
+            quantity=body.quantity,
+            price=body.average_cost,
+            currency=body.currency,
+            account=body.account,
+            ts=check_opening(body.symbol.upper(), body.since),
+            notes=OPENING,
+        )
+        return record(trade, user_id, opening=True)
+
     @app.get("/api/screenshots")
-    def screenshots_status(user_id: User) -> dict[str, bool]:
-        return {"enabled": read_trades is not None}
+    def screenshot_key(user_id: User) -> dict[str, bool]:
+        return {"shared": bool(site_key)}
 
     @app.post("/api/screenshots")
-    def read_screenshot(file: UploadFile, user_id: User) -> dict[str, Any]:
-        """Returns the trades found. It does not save them: the user checks them, then logs them as usual."""
-        if read_trades is None:
-            raise HTTPException(503, "Reading screenshots isn't set up on this site")
+    def read_screenshot(
+        file: UploadFile,
+        user_id: User,
+        own_key: Annotated[str | None, Header(alias="X-Gemini-Key", min_length=10, max_length=200, pattern=r"^[\w.\-]+$")] = None,
+    ) -> dict[str, Any]:
+        """Returns the trades and positions found. It does not save them: the user checks them first."""
+        key = own_key or site_key
+        if not key:
+            raise HTTPException(422, "Add your Gemini key first")
         jpeg = file.file.read(MAX_SCREENSHOT_BYTES + 1)
         if len(jpeg) > MAX_SCREENSHOT_BYTES:
             raise HTTPException(413, "That image is too large")
         if not jpeg.startswith(b"\xff\xd8\xff"):  # the website turns every image into a JPEG before sending it
             raise HTTPException(422, "That file isn't a JPEG image")
-        with engine.connect() as conn, conn.begin() as counting:
-            mine, everyone = db.count_screenshot_read(conn, user_id)
-            if mine > MAX_READS_PER_USER:
-                counting.rollback()
-                raise HTTPException(429, f"You can read {MAX_READS_PER_USER} screenshots a day. Please try again tomorrow.")
-            if everyone > MAX_READS_PER_SITE:
-                counting.rollback()
-                raise HTTPException(429, "The site has reached today's screenshot limit. Please try again tomorrow.")
+        if not own_key:
+            with engine.connect() as conn, conn.begin() as counting:
+                mine, everyone = db.count_screenshot_read(conn, user_id)
+                if mine > MAX_READS_PER_USER or everyone > MAX_READS_PER_SITE:
+                    counting.rollback()
+                    raise HTTPException(429, "Daybook's key has reached today's limit. Use your own key, or try again tomorrow.")
         try:
-            return read_trades(jpeg)
+            return read_picture(jpeg, key)
         except screenshots.ReadError as e:
             raise HTTPException(502, str(e)) from e
 
@@ -297,13 +388,21 @@ def create_app(
             events = db.load(conn, user_id)
         return [_trade_out(e) for e in reversed(events) if isinstance(e, Trade)]
 
-    @app.get("/api/stocks/{symbol}")
-    def stock_candles(symbol: str, user_id: User, size: CandleSize = "1D") -> list[dict[str, Any]]:
+    def check_traded(symbol: str, user_id: int) -> None:
         with engine.connect() as conn:
             traded = {e.symbol for e in db.load(conn, user_id)}
         if symbol not in traded:  # only their own stocks, so this can't be used to fetch anything from Yahoo
             raise HTTPException(404, "You haven't traded that stock")
+
+    @app.get("/api/stocks/{symbol}")
+    def stock_candles(symbol: str, user_id: User, size: CandleSize = "1D") -> list[dict[str, Any]]:
+        check_traded(symbol, user_id)
         return market.get_candles(symbol, size)
+
+    @app.get("/api/stocks/{symbol}/earnings")
+    def stock_earnings(symbol: str, user_id: User) -> dict[str, Any]:
+        check_traded(symbol, user_id)
+        return market.get_earnings(symbol)
 
     def holdings(user_id: int) -> list[Holding]:
         with engine.connect() as conn:
@@ -364,20 +463,52 @@ def create_app(
     def search(q: Annotated[str, Query(min_length=2, max_length=40)], user_id: User) -> list[dict[str, str]]:
         return market.search(q)
 
+    def held_by(conn: Connection, user_id: int) -> list[str]:
+        return sorted({symbol for (_, symbol), p in db.rebuild(conn, user_id).positions.items() if p.quantity != 0})
+
+    def followed(user_id: int) -> tuple[list[str], list[str]]:
+        """This user's watchlist (what they hold, unless they took it off, then what they added), and what they hold."""
+        with engine.connect() as conn:
+            held = held_by(conn, user_id)
+            chosen = db.get_watchlist(conn, user_id)
+        own = [s for s in held if chosen.get(s, True)][:MAX_WATCHED]
+        return own + [s for s, on in chosen.items() if on and s not in own], held
+
     @app.get("/api/watchlist")
     def get_watchlist(user_id: User) -> dict[str, Any]:
-        with engine.connect() as conn:
-            symbols = db.get_watchlist(conn, user_id)
-            book = db.rebuild(conn, user_id)
-        held = sorted({symbol for (_, symbol), p in book.positions.items() if p.quantity != 0})[:MAX_WATCHED]
-        own = list(dict.fromkeys(held + symbols))
-        news = market.get_news(own[:MAX_NEWS_SYMBOLS])
-        return {"symbols": symbols, "held": held, "indices": market.get_quotes(own), "news": news}
+        own, held = followed(user_id)
+        return {"symbols": own, "held": held, "indices": market.get_quotes(own)}
+
+    @app.get("/api/earnings")
+    def get_earnings(user_id: User) -> list[dict[str, Any]]:
+        """When each stock on the user's watchlist reports next, and its latest result."""
+        own, held = followed(user_id)
+        names = {q["symbol"]: q["name"] for q in market.get_quotes(own)}
+        return [
+            {
+                "symbol": symbol,
+                "name": names.get(symbol, symbol),
+                "held": symbol in held,
+                "next": e["next"],
+                "last": e["past"][0] if e["past"] else None,
+                "failed": e["failed"],
+            }
+            for symbol, e in zip(own, market.get_all_earnings(own), strict=True)
+        ]
+
+    @app.get("/api/news")
+    def get_news(user_id: User) -> dict[str, Any]:
+        """Stories about the user's own symbols and about the general ones. The website filters them."""
+        own, _ = followed(user_id)
+        names = {q["symbol"]: q["name"] for q in market.get_quotes(own)}
+        stories = market.get_news(list(dict.fromkeys([*own, *market.NEWS_SYMBOLS, *market.list_common()])))
+        tracked = [{"symbol": s, "name": names.get(s, s)} for s in own]
+        return {"tracked": tracked, "news": stories}
 
     @app.put("/api/watchlist/{symbol}")
     def watch(symbol: str, user_id: User) -> dict[str, str]:
         with engine.connect() as conn:
-            if len(db.get_watchlist(conn, user_id)) >= MAX_WATCHED:
+            if sum(db.get_watchlist(conn, user_id).values()) >= MAX_WATCHED:
                 raise HTTPException(409, f"You can star up to {MAX_WATCHED} markets. Remove one first.")
         if len(symbol) > 30 or (symbol not in market.list_common() and not market.get_quotes([symbol])):
             raise HTTPException(404, "That market isn't available")
@@ -388,7 +519,10 @@ def create_app(
     @app.delete("/api/watchlist/{symbol}")
     def unwatch(symbol: str, user_id: User) -> dict[str, str]:
         with engine.begin() as conn:
-            db.unwatch(conn, user_id, symbol)
+            if symbol in held_by(conn, user_id):  # it would come straight back, so remember the choice
+                db.watch(conn, user_id, symbol, hidden=True)
+            else:
+                db.unwatch(conn, user_id, symbol)
         return {"status": "ok"}
 
     def check_trade(conn: Connection, user_id: int, trade_id: str | None, symbol: str) -> None:

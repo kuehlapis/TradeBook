@@ -1,3 +1,4 @@
+import dataclasses
 import uuid
 from collections.abc import Callable
 from datetime import date
@@ -6,7 +7,8 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, create_engine, text
+from sqlalchemy.exc import OperationalError
 
 from portfolio_tracker import api
 from portfolio_tracker.api import create_app
@@ -31,9 +33,11 @@ HISTORIES = {
 @pytest.fixture(autouse=True)
 def fake_markets(monkeypatch: pytest.MonkeyPatch) -> None:
     known = {"^STI": "Straits Times Index", "^VIX": "VIX"}
-    monkeypatch.setattr(api.market, "get_news", lambda symbols: [{"symbol": s} for s in symbols])
+    monkeypatch.setattr(api.market, "get_news", lambda symbols: [{"symbols": [s]} for s in symbols])
     monkeypatch.setattr(api.market, "list_common", lambda: known)
-    monkeypatch.setattr(api.market, "get_quotes", lambda symbols: [{"symbol": s} for s in symbols if s.startswith("^")])
+    monkeypatch.setattr(
+        api.market, "get_quotes", lambda symbols: [{"symbol": s, "name": s} for s in symbols if s.startswith("^")]
+    )
 
 
 @pytest.fixture
@@ -168,38 +172,109 @@ def test_stock_chart_only_for_stocks_you_traded(
     assert client(app).get("/api/stocks/AAPL").status_code == 401
 
 
-def test_screenshot_is_read_but_not_saved_and_limited(app: Any, pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_screenshot_is_read_with_the_users_own_key_and_nothing_is_saved(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
     found = {"broker": "moomoo", "trades": [{"symbol": "AAPL", "side": "BUY", "quantity": "1", "price": "2"}]}
-    answers: list[Any] = [found, api.screenshots.ReadError("unreadable")]
+    keys: list[str] = []
 
-    def read(jpeg: bytes) -> Any:
-        answer = answers.pop(0)
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
+    def read(jpeg: bytes, key: str) -> Any:
+        keys.append(key)
+        if key == "a-wrong-key":
+            raise api.screenshots.ReadError("not accepted")
+        return found
 
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.setattr(api, "MAX_READS_PER_USER", 2)
-    c = client(create_app(pg_url, "test-secret", read_trades=read))
+    c = client(create_app(pg_url, "test-secret", read_picture=read))
     jpeg = {"file": ("s.jpg", b"\xff\xd8\xff rest")}
-    assert c.post("/api/screenshots", files=jpeg).status_code == 401
+    own = {"X-Gemini-Key": "my-own-gemini-key"}
+    assert c.post("/api/screenshots", files=jpeg, headers=own).status_code == 401
     c.post("/api/auth/register", json={"email": new_email("sam"), "password": "long enough"})
-    assert c.get("/api/screenshots").json() == {"enabled": True}
-    assert c.post("/api/screenshots", files={"file": ("s.svg", b"<svg>")}).status_code == 422
-    assert c.post("/api/screenshots", files=jpeg).json() == found
+    assert c.post("/api/screenshots", files=jpeg).status_code == 422  # there is no shared key to fall back on
+    assert c.post("/api/screenshots", files={"file": ("s.svg", b"<svg>")}, headers=own).status_code == 422
+    assert keys == []
+    assert c.post("/api/screenshots", files=jpeg, headers=own).json() == found
+    assert keys == ["my-own-gemini-key"]
     assert c.get("/api/trades").json() == []  # the user confirms first
-    assert c.post("/api/screenshots", files=jpeg).status_code == 502
-    assert c.post("/api/screenshots", files=jpeg).status_code == 429
+    assert c.post("/api/screenshots", files=jpeg, headers={"X-Gemini-Key": "a-wrong-key"}).status_code == 502
+    monkeypatch.setattr(api, "MAX_SCREENSHOT_BYTES", 3)
+    assert c.post("/api/screenshots", files=jpeg, headers=own).status_code == 413
+
+
+def test_the_sites_own_key_is_a_limited_fallback(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    keys: list[str] = []
+    monkeypatch.setenv("GEMINI_API_KEY", "the-sites-key")
+    monkeypatch.setattr(api, "MAX_READS_PER_USER", 2)
+    monkeypatch.setattr(api, "MAX_READS_PER_SITE", 10**6)
+    c = client(create_app(pg_url, "test-secret", read_picture=lambda jpeg, key: keys.append(key) or {}))
+    jpeg = {"file": ("s.jpg", b"\xff\xd8\xff rest")}
+    own = {"X-Gemini-Key": "my-own-gemini-key"}
+    c.post("/api/auth/register", json={"email": new_email("yan"), "password": "long enough"})
+    assert c.get("/api/screenshots").json() == {"shared": True}  # says that there is one, never what it is
+    assert [c.post("/api/screenshots", files=jpeg).status_code for _ in range(3)] == [200, 200, 429]
+    assert c.post("/api/screenshots", files=jpeg, headers=own).status_code == 200  # their own key has no limit
+    assert keys == ["the-sites-key", "the-sites-key", "my-own-gemini-key"]
     monkeypatch.setattr(api, "MAX_READS_PER_USER", 99)
     monkeypatch.setattr(api, "MAX_READS_PER_SITE", 0)
     assert c.post("/api/screenshots", files=jpeg).status_code == 429
-    monkeypatch.setattr(api, "MAX_SCREENSHOT_BYTES", 3)
-    assert c.post("/api/screenshots", files=jpeg).status_code == 413
 
-    off = client(app)  # no key set
-    off.post("/api/auth/register", json={"email": new_email("tia"), "password": "long enough"})
-    assert off.get("/api/screenshots").json() == {"enabled": False}
-    assert off.post("/api/screenshots", files=jpeg).status_code == 503
+
+def test_failures_are_plain_messages_that_give_nothing_away(app: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    c = TestClient(app, base_url="https://testserver", raise_server_exceptions=False)
+    c.post("/api/auth/register", json={"email": new_email("zed"), "password": "long enough"})
+
+    def fail(error: Exception) -> Any:
+        def broken(*_: Any) -> Any:
+            raise error
+
+        monkeypatch.setattr(api.db, "list_journal", broken)
+        return c.get("/api/journal")
+
+    down = fail(OperationalError("SELECT secret", {}, Exception("host db.internal")))
+    assert (down.status_code, "database" in down.json()["detail"]) == (503, True)
+    bug = fail(RuntimeError("secret detail"))
+    assert (bug.status_code, "went wrong" in bug.json()["detail"]) == (500, True)
+    assert "secret" not in down.text + bug.text
+    assert "internal" not in down.text
+
+
+def test_editing_a_trade(login: Callable[[str], TestClient], pg_url: str) -> None:
+    ada, bob = login("ada"), login("bob")
+    first = buy(ada, "AAPL", "10", "100", account="tigr", ts="2026-01-05T10:00:00Z").json()
+    buy(ada, "KO", account="Tiger")
+    url = f"/api/trades/{first['id']}"
+    body = {"symbol": "AAPL", "side": "BUY", "quantity": "12", "price": "101.5", "account": "tiger", "notes": "fixed"}
+    assert bob.put(url, json=body).status_code == 404
+    for _ in range(2):  # the second one changes nothing
+        assert ada.put(url, json=body).status_code == 200
+    trades = ada.get("/api/trades").json()
+    assert [t["symbol"] for t in trades] == ["KO", "AAPL"]  # same place, not added again
+    assert (trades[1]["id"], trades[1]["quantity"], trades[1]["account"], trades[1]["ts"][:10]) == (
+        first["id"],
+        "12",
+        "Tiger",
+        "2026-01-05",
+    )
+    held = {p["symbol"]: p for p in ada.get("/api/positions").json()}
+    assert (held["AAPL"]["quantity"], D(held["AAPL"]["average_cost"])) == ("12", D("101.5"))
+    with create_engine(pg_url).connect() as conn:  # the first version is still on record
+        rows = conn.execute(text("SELECT count(*) FROM trade_events WHERE payload->>'id' = :id"), {"id": first["id"]})
+        assert rows.scalar_one() == 2
+
+    buy(ada, "AAPL", account="tiger")
+    assert ada.put(url, json={**body, "currency": "SGD"}).status_code == 422  # the other AAPL trade there is in USD
+    assert ada.put(url, json={**body, "quantity": "0"}).status_code == 422
+    ada.post("/api/journal", files=JPEG, data={"symbol": "AAPL", "note": "why", "trade_id": first["id"]})
+    assert ada.put(url, json={**body, "symbol": "TSLA"}).status_code == 409
+
+
+def test_editing_an_opening_position_keeps_its_date_sensible(login: Callable[[str], TestClient]) -> None:
+    eve = login("eve")
+    opening = {"symbol": "KO", "quantity": "10", "average_cost": "55", "account": "Tiger", "since": "2025-03-03"}
+    trade = eve.post("/api/positions", json=opening).json()
+    body = {k: trade[k] for k in ("symbol", "side", "quantity", "price", "account", "notes")}
+    url = f"/api/trades/{trade['id']}"
+    assert eve.put(url, json={**body, "ts": "2026-12-18T15:00:00Z"}).status_code == 422
+    assert eve.put(url, json={**body, "ts": "2025-06-02T15:00:00Z", "price": "56"}).status_code == 200
+    assert D(eve.get("/api/positions").json()[0]["average_cost"]) == D("56")
 
 
 def test_brokers_are_kept_apart(login: Callable[[str], TestClient]) -> None:
@@ -249,15 +324,58 @@ def test_watchlist_is_saved_private_and_limited(
 
 def test_feed_is_about_stocks_held_or_starred(login: Callable[[str], TestClient]) -> None:
     vera = login("vera")
-    assert vera.get("/api/watchlist").json() == {"symbols": [], "held": [], "indices": [], "news": []}
+    assert vera.get("/api/watchlist").json() == {"symbols": [], "held": [], "indices": []}
+    assert vera.get("/api/news").json()["tracked"] == []
+    assert vera.get("/api/news").json()["news"] != []  # general news, so a new user has something to read
     buy(vera, "KO")
     buy(vera, "AAPL")
     sell = {"symbol": "AAPL", "side": "SELL", "quantity": "10", "price": "120", "account": "main"}
     assert vera.post("/api/trades", json=sell).status_code == 201  # sold out: no longer held
     vera.put("/api/watchlist/^STI")
     feed = vera.get("/api/watchlist").json()
-    assert (feed["held"], feed["symbols"]) == (["KO"], ["^STI"])
-    assert [n["symbol"] for n in feed["news"]] == ["KO", "^STI"]
+    assert (feed["held"], feed["symbols"]) == (["KO"], ["KO", "^STI"])
+    news = vera.get("/api/news").json()
+    assert [t["symbol"] for t in news["tracked"]] == ["KO", "^STI"]
+    about = [n["symbols"][0] for n in news["news"]]
+    assert about[:2] == ["KO", "^STI"]
+    assert len(about) == len(set(about)) > 2
+
+
+def test_a_held_stock_can_be_taken_off_the_watchlist_and_put_back(login: Callable[[str], TestClient]) -> None:
+    wes = login("wes")
+    buy(wes, "KO")
+    for _ in range(2):
+        assert wes.delete("/api/watchlist/KO").status_code == 200
+        assert wes.get("/api/watchlist").json() == {"symbols": [], "held": ["KO"], "indices": []}
+        assert wes.get("/api/news").json()["tracked"] == []
+    assert wes.get("/api/positions").json()[0]["quantity"] == "10"  # still held
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(api.market, "get_quotes", lambda symbols: [{"symbol": s, "name": s} for s in symbols])
+        assert wes.put("/api/watchlist/KO").status_code == 200
+    assert wes.get("/api/watchlist").json()["symbols"] == ["KO"]
+
+
+def test_opening_position(login: Callable[[str], TestClient], monkeypatch: pytest.MonkeyPatch) -> None:
+    xia = login("xia")
+
+    def add(**kw: str) -> Any:
+        body = {"symbol": "ko", "quantity": "10", "average_cost": "55.5", "account": "Tiger", "since": "2025-03-03", **kw}
+        return xia.post("/api/positions", json=body)
+
+    assert add(symbol="NOPE").status_code == 422  # no history, so splits can't be checked
+    assert add(since="2026-12-18").status_code == 422  # its whole profit would count as today's
+    assert add(quantity="0").status_code == 422
+    with monkeypatch.context() as m:
+        m.setitem(HISTORIES, "KO", dataclasses.replace(HISTORIES["KO"], splits=((date(2025, 6, 2), D("2")),)))
+        assert "split" in add().json()["detail"]
+        assert xia.get("/api/trades").json() == []
+    assert add().status_code == 201
+    held = xia.get("/api/positions").json()[0]
+    assert (held["quantity"], D(held["average_cost"]), held["account"]) == ("10", D("55.5"), "Tiger")
+    assert D(held["day"]) == (70 - 68) * 10  # not the whole profit since it was bought
+    assert xia.get("/api/trades").json()[0]["notes"] == "Opening position"
+    assert add(account="tiger").status_code == 409  # sending it twice can't double it
+    assert add(account="moomoo").status_code == 201
 
 
 JPEG = {"file": ("chart.jpg", b"\xff\xd8\xff chart", "image/jpeg")}
@@ -342,3 +460,19 @@ def test_sign_ups_are_limited(app: Any, monkeypatch: pytest.MonkeyPatch) -> None
     assert [register(), register(), register()] == [201, 201, 429]
     monkeypatch.setattr(api, "SIGNUP_SECONDS", -1)  # an hour later
     assert register() == 201
+
+
+def test_earnings_cover_the_watchlist_and_only_known_symbols(
+    app: Any, login: Callable[[str], TestClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = {"next": {"days": 3}, "past": [{"actual": 1}, {"actual": 2}], "failed": False}
+    monkeypatch.setattr(api.market, "get_earnings", lambda symbol: report)
+    guest, ada = TestClient(app), login("ada")
+    assert guest.get("/api/earnings").status_code == 401
+    assert ada.get("/api/earnings").json() == []
+    buy(ada, "KO")
+    row = ada.get("/api/earnings").json()[0]
+    assert (row["symbol"], row["held"], row["next"], row["last"]) == ("KO", True, {"days": 3}, {"actual": 1})
+    assert ada.get("/api/stocks/KO/earnings").json() == report
+    assert login("bob").get("/api/stocks/KO/earnings").status_code == 404
+    assert guest.get("/api/market/UNKNOWN/earnings").status_code == 404

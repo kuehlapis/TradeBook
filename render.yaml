@@ -17,7 +17,7 @@ services:
         generateValue: true
       - key: PT_DATABASE_URL
         sync: false
-      - key: GEMINI_API_KEY # optional: turns on reading trades from screenshots. Use a paid-plan key: see README
+      - key: GEMINI_API_KEY # optional: reads screenshots for users without their own key. Use a paid-plan key: see README
         sync: false
       - key: PT_REDIS_URL
         fromService:

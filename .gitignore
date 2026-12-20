@@ -229,3 +229,8 @@ infra/*.tfvars
 *.tfstate.*
 .neon
 node_modules/
+
+# Broker screenshots used for testing: they show real holdings
+backend/tests/*.jpg
+backend/tests/*.jpeg
+backend/tests/*.png

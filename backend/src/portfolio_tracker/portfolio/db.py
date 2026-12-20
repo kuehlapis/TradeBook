@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -62,6 +63,7 @@ watchlist = Table(
     metadata,
     Column("user_id", Integer, ForeignKey("users.id"), primary_key=True),
     Column("symbol", String, primary_key=True),
+    Column("hidden", Boolean, nullable=False, server_default=false()),  # held, but taken off the list
 )
 
 screenshot_reads = Table(
@@ -85,6 +87,7 @@ journal = Table(
 )
 
 Event = Trade | Split | Dividend
+CORRECTION = "correction"  # holds a whole trade, under the id of the one it replaces
 KINDS: dict[str, type[Event]] = {"trade": Trade, "split": Split, "dividend": Dividend}
 
 
@@ -152,17 +155,21 @@ def count_screenshot_read(conn: Connection, user_id: int) -> tuple[int, int]:
     return int(row[0]), int(row[1])
 
 
-def get_watchlist(conn: Connection, user_id: int) -> list[str]:
-    return list(conn.execute(select(watchlist.c.symbol).where(watchlist.c.user_id == user_id)).scalars())
+def get_watchlist(conn: Connection, user_id: int) -> dict[str, bool]:
+    """Each symbol this user added (True), or holds but took off the list (False)."""
+    rows = conn.execute(select(watchlist.c.symbol, watchlist.c.hidden).where(watchlist.c.user_id == user_id))
+    return {symbol: not hidden for symbol, hidden in rows}
 
 
 def is_watched(conn: Connection, symbol: str) -> bool:
     """By anyone."""
-    return conn.execute(select(watchlist.c.symbol).where(watchlist.c.symbol == symbol).limit(1)).first() is not None
+    found = select(watchlist.c.symbol).where(watchlist.c.symbol == symbol, watchlist.c.hidden.is_(False)).limit(1)
+    return conn.execute(found).first() is not None
 
 
-def watch(conn: Connection, user_id: int, symbol: str) -> None:
-    conn.execute(pg_insert(watchlist).values(user_id=user_id, symbol=symbol).on_conflict_do_nothing())
+def watch(conn: Connection, user_id: int, symbol: str, hidden: bool = False) -> None:
+    row = pg_insert(watchlist).values(user_id=user_id, symbol=symbol, hidden=hidden)
+    conn.execute(row.on_conflict_do_update(index_elements=["user_id", "symbol"], set_={"hidden": hidden}))
 
 
 def unwatch(conn: Connection, user_id: int, symbol: str) -> None:
@@ -202,11 +209,21 @@ def append(conn: Connection, user_id: int, event: Event) -> None:
     )
 
 
+def correct(conn: Connection, user_id: int, trade: Trade) -> None:
+    """Replaces the trade with the same id. The table is append-only, so the earlier version stays as a record of the change."""
+    row = {"event_id": str(uuid.uuid4()), "kind": CORRECTION, "ts": trade.ts, "payload": _to_payload(trade), "user_id": user_id}
+    conn.execute(insert(trade_events).values(row))
+
+
 def load(conn: Connection, user_id: int) -> list[Event]:
     rows = conn.execute(
         select(trade_events.c.kind, trade_events.c.payload).where(trade_events.c.user_id == user_id).order_by(trade_events.c.seq)
     )
-    return [_from_payload(kind, payload) for kind, payload in rows]
+    events: dict[str, Event] = {}
+    for kind, payload in rows:
+        event = _from_payload("trade" if kind == CORRECTION else kind, payload)
+        events[event.id] = event  # a correction takes the place of the trade it corrects
+    return list(events.values())
 
 
 def rebuild(conn: Connection, user_id: int) -> PortfolioEngine:

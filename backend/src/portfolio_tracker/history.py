@@ -1,5 +1,6 @@
 """Each stock's key past prices, dividends and splits from Yahoo Finance."""
 
+import logging
 import threading
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,8 @@ import yfinance as yf
 
 from portfolio_tracker import cache
 from portfolio_tracker.portfolio.performance import History
+
+logger = logging.getLogger(__name__)
 
 # shortcut: for up to this long after a market opens, the day's figures still compare with the close before last.
 TTL_SECONDS = 5 * 60
@@ -43,7 +46,8 @@ def _fetch(symbol: str) -> dict[str, Any] | None:
             "ex_date": None,
             "pay_date": None,
         }
-    except Exception:  # unknown symbol or Yahoo hiccup
+    except Exception as e:  # unknown symbol or Yahoo hiccup
+        logger.warning("Yahoo history failed for %s: %r", symbol, e)
         return None
     with suppress(Exception):  # only the next dividend is lost without it
         calendar = ticker.calendar

@@ -1,6 +1,7 @@
-import { AreaSeries, BarSeries, CandlestickSeries, createChart, HistogramSeries, LineSeries, type IChartApi, type ISeriesApi, type UTCTimestamp } from "lightweight-charts";
+import { AreaSeries, BarSeries, CandlestickSeries, createChart, createSeriesMarkers, HistogramSeries, LineSeries, type IChartApi, type ISeriesApi, type ISeriesMarkersPluginApi, type Time, type UTCTimestamp } from "lightweight-charts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Candle, type Index, type Market, type Watchlist } from "./api";
+import { api, type Candle, type Earnings, type Index, type Market, type Report, type Watchlist } from "./api";
+import { beat, EarningsPanel, verdict } from "./Earnings";
 import { fmt, signed } from "./format";
 import { movingAverage, rsi } from "./indicators";
 import { changeTone, dayChange, isVix, level, VixNote } from "./Market";
@@ -29,6 +30,7 @@ const STUDIES = ["MA 20", "MA 50", "RSI"] as const;
 type Study = (typeof STUDIES)[number];
 const STUDY_NAMES: Record<Study, string> = { "MA 20": "Moving average, 20", "MA 50": "Moving average, 50", RSI: "Relative strength index (RSI)" };
 const REFRESH_MS = 60_000;
+const NO_REPORTS: Report[] = []; // one array, so the chart isn’t redrawn while they load
 
 // One market, or one of your stocks, full size. Drag to move, scroll or pinch to zoom.
 export default function MarketDetail({ symbol, stock = false, signedIn }: { symbol: string; stock?: boolean; signedIn: boolean }) {
@@ -48,6 +50,12 @@ export default function MarketDetail({ symbol, stock = false, signedIn }: { symb
     // Only for the name and the day's change. The chart still works without them.
     const find = (from: { indices: Index[] }) => from.indices.find((i) => i.symbol === symbol);
     api<Market>("/market").then(async (m) => setIndex(find(m) ?? find(await api<Watchlist>("/watchlist")) ?? null)).catch(() => {});
+  }, [symbol, stock]);
+
+  const [earnings, setEarnings] = useState<Earnings | null>(null);
+  useEffect(() => {
+    // An extra: the chart works without it.
+    api<Earnings>(`/${stock ? "stocks" : "market"}/${encodeURIComponent(symbol)}/earnings`).then(setEarnings).catch(() => {});
   }, [symbol, stock]);
 
   const latest = useRef(size);
@@ -120,7 +128,7 @@ export default function MarketDetail({ symbol, stock = false, signedIn }: { symb
           </div>
         </div>
         {candles && candles.length > 0 ? (
-          <CandleChart key={`${symbol}${size}${kind}`} shared={chart} symbol={symbol} name={name} candles={candles} kind={kind} studies={studies} intraday={isIntraday(size)} range={range} />
+          <CandleChart key={`${symbol}${size}${kind}`} shared={chart} symbol={symbol} name={name} candles={candles} kind={kind} studies={studies} intraday={isIntraday(size)} range={range} reports={earnings?.past ?? NO_REPORTS} />
         ) : error || candles ? (
           <div className="state" role="alert">
             <p className="error">{error ? `Couldn’t load this chart: ${error}` : "No prices for this timeframe right now."}</p>
@@ -136,10 +144,11 @@ export default function MarketDetail({ symbol, stock = false, signedIn }: { symb
         </div>
         <p className="muted note">
           Each {kind === "Candles" ? "candle" : kind === "Bars" ? "bar" : "point"} covers {SIZE_NAMES[size]}. Drag to move, scroll or pinch to zoom, double-click an axis to reset it.
-          {isIntraday(size) && " Times are local to the exchange."} Prices from Yahoo Finance may be delayed.
+          {isIntraday(size) ? " Times are local to the exchange." : earnings && earnings.past.length > 0 && " E marks an earnings report: green beat the forecast, red missed it."} Prices from Yahoo Finance may be delayed.
         </p>
         {index && isVix(index) && <VixNote />}
       </section>
+      {earnings && <EarningsPanel data={earnings} />}
       {captured && <SaveCapture key={captured.id} symbol={symbol} picture={captured.picture} onClose={() => setCaptured(null)} />}
     </>
   );
@@ -156,9 +165,9 @@ function token(name: string, alpha = 1) {
   return `rgba(${r}, ${g}, ${b}, ${(a / 255) * alpha})`;
 }
 
-function CandleChart({ shared, symbol, name, candles, kind, studies, intraday, range }: { shared: { current: IChartApi | null }; symbol: string; name: string; candles: Candle[]; kind: Kind; studies: Study[]; intraday: boolean; range: Range | null }) {
+function CandleChart({ shared, symbol, name, candles, kind, studies, intraday, range, reports }: { shared: { current: IChartApi | null }; symbol: string; name: string; candles: Candle[]; kind: Kind; studies: Study[]; intraday: boolean; range: Range | null; reports: Report[] }) {
   const box = useRef<HTMLDivElement>(null);
-  const chart = useRef<{ api: IChartApi; price: ISeriesApi<"Candlestick" | "Bar" | "Line" | "Area">; volume: ISeriesApi<"Histogram">; lines: Map<Study, ISeriesApi<"Line">>; shown?: Range | null } | null>(null);
+  const chart = useRef<{ api: IChartApi; price: ISeriesApi<"Candlestick" | "Bar" | "Line" | "Area">; volume: ISeriesApi<"Histogram">; lines: Map<Study, ISeriesApi<"Line">>; marks: ISeriesMarkersPluginApi<Time>; shown?: Range | null } | null>(null);
   const [ready, setReady] = useState<{ chart: IChartApi; price: ISeriesApi<"Candlestick" | "Bar" | "Line" | "Area"> } | null>(null);
   const [hover, setHover] = useState<number | null>(null);
 
@@ -187,7 +196,7 @@ function CandleChart({ shared, symbol, name, candles, kind, studies, intraday, r
     const volume = c.addSeries(HistogramSeries, { priceScaleId: "", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false });
     volume.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
     c.subscribeCrosshairMove((e) => setHover(e.point && e.time ? (e.time as number) : null));
-    chart.current = { api: c, price, volume, lines: new Map() };
+    chart.current = { api: c, price, volume, lines: new Map(), marks: createSeriesMarkers(price as ISeriesApi<"Line">) };
     shared.current = c;
     setReady({ chart: c, price });
     return () => { chart.current = shared.current = null; setReady(null); c.remove(); };
@@ -213,6 +222,22 @@ function CandleChart({ shared, symbol, name, candles, kind, studies, intraday, r
       view.setVisibleLogicalRange({ from: candles.findIndex((x) => x.time >= from) - 0.5, to: candles.length - 0.5 });
     }
   }, [candles, kind, range]);
+
+  // Each report, by the time of the candle that covers its date.
+  const reported = useMemo(() => {
+    const found = new Map<number, Report>();
+    if (intraday || candles.length === 0) return found;
+    for (const r of reports) {
+      const end = Date.parse(`${r.at.slice(0, 10)}T23:59:59Z`) / 1000;
+      const candle = candles.filter((c) => c.time <= end).pop();
+      if (candle) found.set(candle.time, r);
+    }
+    return found;
+  }, [candles, reports, intraday]);
+  useEffect(() => {
+    const colours = [token("loss-line"), token("muted"), token("gain-line")];
+    chart.current!.marks.setMarkers([...reported].sort(([a], [b]) => a - b).map(([time, r]) => ({ time: time as UTCTimestamp, position: "belowBar", shape: "circle", text: "E", color: colours[Math.sign(beat(r)) + 1] })));
+  }, [reported, kind]);
 
   const values = useMemo(() => {
     const closes = candles.map((c) => c.close);
@@ -254,6 +279,7 @@ function CandleChart({ shared, symbol, name, candles, kind, studies, intraday, r
         {(["open", "high", "low", "close"] as const).map((k) => <div key={k}><dt>{k[0].toUpperCase() + k.slice(1)}</dt><dd>{level(c[k])}</dd></div>)}
         <div><dt>Change</dt><dd>{move === null ? "—" : `${signed(move)}%`}</dd></div>
         {c.volume > 0 && <div><dt>Volume</dt><dd>{fmt(c.volume, { notation: "compact", maximumFractionDigits: 2 })}</dd></div>}
+        {reported.has(c.time) && <div><dt>Earnings</dt><dd>{verdict(reported.get(c.time)!)}</dd></div>}
         {STUDIES.filter((s) => studies.includes(s)).map((s) => (
           <div key={s}><dt><i className={`key ${STUDY_COLOURS[s]}`} />{s}</dt><dd>{values[s][at] === null ? "—" : level(values[s][at]!)}</dd></div>
         ))}

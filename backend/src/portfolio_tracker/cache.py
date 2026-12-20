@@ -23,6 +23,7 @@ class Entry:
 
 
 _local: dict[str, str] = {}
+MAX_LOCAL = 500  # searches are keyed by what people type, so this must not grow forever
 
 
 @lru_cache
@@ -56,7 +57,11 @@ def load(keys: list[str]) -> dict[str, Entry]:
 
 def save(key: str, value: Any, fresh_seconds: int) -> None:
     text = json.dumps([time.time() + fresh_seconds, value])
+    _local.pop(key, None)
     _local[key] = text
+    with suppress(StopIteration, RuntimeError):  # another thread got there first
+        while len(_local) > MAX_LOCAL:
+            _local.pop(next(iter(_local)), None)  # the one saved longest ago
     if client := _redis():
         with suppress(RedisError):
             client.set(key, text, ex=fresh_seconds + KEEP_SECONDS)

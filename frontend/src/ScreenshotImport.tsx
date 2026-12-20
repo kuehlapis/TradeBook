@@ -1,8 +1,10 @@
-import { useState } from "react";
-import { api, type ReadScreenshot, type ReadTrade, type TradeRow } from "./api";
+import { useEffect, useState } from "react";
+import { api, type Position, type ReadPosition, type ReadScreenshot, type ReadTrade, type TradeRow } from "./api";
 import { BrokerInput } from "./Broker";
+import { money, num } from "./format";
+import { KeyForm, savedKey } from "./GeminiKey";
 
-type Row = { id: number; include: boolean; logged: string; symbol: string; side: string; quantity: string; price: string; fee: string; currency: string; when: string };
+type Row = { id: number; kind: "trade" | "position"; include: boolean; logged: string; symbol: string; side: string; quantity: string; price: string; fee: string; currency: string; when: string; total: string; shown: string };
 
 const CURRENCIES = ["USD", "SGD"];
 const MAX_EDGE = 2400;
@@ -18,16 +20,35 @@ async function toJpeg(file: File): Promise<Blob> {
   return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("That image couldn’t be prepared."))), "image/jpeg", 0.9));
 }
 
+const toLocal = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+
+// The same check as in screenshots.py, kept up to date while the user corrects a line.
+function wrongSum({ quantity, price, total }: Row) {
+  if (!quantity || !price || !total) return null;
+  const sum = Number(quantity) * Number(price);
+  const rounding = (Number(quantity) * 10 ** -(price.split(".")[1]?.length ?? 0)) / 2;
+  return Math.abs(sum - Number(total)) > rounding + Number(total) / 100 ? sum : null;
+}
+
 const sameDay = (a: string, b: string) => new Date(a).toDateString() === new Date(b).toDateString();
 
 function toRow(t: ReadTrade, id: number, trades: TradeRow[]): Row {
-  const when = t.date ? `${t.date}T${t.time ?? "12:00"}` : "";
+  const when = t.at ? toLocal(new Date(t.at)) : t.date ? `${t.date}T${t.time ?? "12:00"}` : "";
+  const shown = t.at && t.time && when !== `${t.date}T${t.time}` ? `${t.date} ${t.time}, ${t.zone!.split("/").pop()!.replaceAll("_", " ")} time` : "";
   const logged = trades.find((o) => o.symbol === t.symbol?.toUpperCase() && o.side === t.side && Number(o.quantity) === Number(t.quantity) && Number(o.price) === Number(t.price) && (!when || sameDay(o.ts, when)))?.account ?? "";
-  return { id, include: !logged, logged, symbol: t.symbol ?? "", side: t.side ?? "", quantity: t.quantity ?? "", price: t.price ?? "", fee: t.fee ?? "0", currency: t.currency && CURRENCIES.includes(t.currency) ? t.currency : "", when };
+  return { id, kind: "trade", include: false, logged, symbol: t.symbol ?? "", side: t.side ?? "", quantity: t.quantity ?? "", price: t.price ?? "", fee: t.fee ?? "0", currency: t.currency && CURRENCIES.includes(t.currency) ? t.currency : "", when, total: t.amount ?? "", shown };
 }
 
+// A holding is saved as one purchase at its average cost, so it has no fee or time of its own.
+const toPosition = (p: ReadPosition, id: number): Row => ({ id, kind: "position", include: false, logged: "", symbol: p.symbol ?? "", side: "BUY", quantity: p.quantity ?? "", price: p.average_cost ?? "", fee: "0", currency: p.currency && CURRENCIES.includes(p.currency) ? p.currency : "", when: "", total: p.total_cost ?? "", shown: "" });
+
 export function ScreenshotImport({ brokers, onSaved, onClose }: { brokers: string[]; onSaved: () => void; onClose: () => void }) {
+  const [key, setKey] = useState(savedKey);
+  const [shared, setShared] = useState<boolean>(); // does the site have a key for people without their own? undefined = still asking
+  useEffect(() => { api<{ shared: boolean }>("/screenshots").then((r) => setShared(r.shared)).catch(() => setShared(false)); }, []);
   const [rows, setRows] = useState<Row[] | null>(null);
+  const [held, setHeld] = useState<Position[]>([]);
+  const [since, setSince] = useState("");
   const [broker, setBroker] = useState("");
   const [skipped, setSkipped] = useState(0);
   const [preview, setPreview] = useState("");
@@ -46,12 +67,15 @@ export function ScreenshotImport({ brokers, onSaved, onClose }: { brokers: strin
       setPreview((old) => { if (old) URL.revokeObjectURL(old); return URL.createObjectURL(jpeg); });
       const body = new FormData();
       body.append("file", jpeg, "screenshot.jpg");
-      const { broker: seen, trades: found } = await api<ReadScreenshot>("/screenshots", { method: "POST", body });
-      const trades = await api<TradeRow[]>("/trades"); // fetched now, so trades saved a moment ago count as already logged
-      const usable = found.filter((t) => !t.currency || CURRENCIES.includes(t.currency));
+      const { broker: seen, trades: found, positions } = await api<ReadScreenshot>("/screenshots", { method: "POST", body, headers: key ? { "X-Gemini-Key": key } : undefined });
+      const [trades, now] = await Promise.all([api<TradeRow[]>("/trades"), api<Position[]>("/positions")]); // fetched now, so trades saved a moment ago count as already logged
+      const supported = (t: { currency: string | null }) => !t.currency || CURRENCIES.includes(t.currency);
+      const usable = found.filter(supported);
+      const holdings = positions.filter(supported);
+      setHeld(now.filter((p) => Number(p.quantity) !== 0));
       setBroker(brokers.find((b) => b.toLowerCase() === seen?.toLowerCase()) ?? seen?.slice(0, 40) ?? "");
-      setSkipped(found.length - usable.length);
-      setRows(usable.map((t, i) => toRow(t, i, trades)));
+      setSkipped(found.length + positions.length - usable.length - holdings.length);
+      setRows([...usable.map((t, i) => toRow(t, i, trades)), ...holdings.map((p, i) => toPosition(p, usable.length + i))]);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -60,7 +84,11 @@ export function ScreenshotImport({ brokers, onSaved, onClose }: { brokers: strin
   }
 
   const edit = (id: number, change: Partial<Row>) => setRows((now) => now!.map((r) => (r.id === id ? { ...r, ...change } : r)));
-  const chosen = rows?.filter((r) => r.include) ?? [];
+  const already = (r: Row) => (r.kind === "position" ? held.find((p) => p.symbol === r.symbol.trim().toUpperCase() && p.account.toLowerCase() === broker.trim().toLowerCase()) : undefined);
+  // A holding already includes the shares from its trades, so saving both would count them twice.
+  const same = (r: Row) => rows?.filter((x) => x.kind !== r.kind && x.symbol.trim() && x.symbol.trim().toUpperCase() === r.symbol.trim().toUpperCase() && !already(x)) ?? [];
+  const chosen = rows?.filter((r) => r.include && !already(r)) ?? [];
+  const twice = chosen.some((r) => same(r).some((x) => x.include)); // possible by changing a symbol after ticking
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -70,9 +98,14 @@ export function ScreenshotImport({ brokers, onSaved, onClose }: { brokers: strin
     try {
       for (const r of [...chosen].sort((a, b) => a.when.localeCompare(b.when))) {
         const { symbol, side, quantity, price, currency } = r;
-        await api("/trades", { method: "POST", body: JSON.stringify({ account: broker, symbol: symbol.trim(), side, quantity, price, currency, fee: r.fee || "0", ts: new Date(r.when).toISOString() }) })
+        const line = { account: broker, symbol: symbol.trim(), quantity, currency };
+        await (r.kind === "position"
+          ? api("/positions", { method: "POST", body: JSON.stringify({ ...line, average_cost: price, since }) })
+          : api("/trades", { method: "POST", body: JSON.stringify({ ...line, side, price, fee: r.fee || "0", ts: new Date(r.when).toISOString() }) }))
           .catch((err: Error) => { throw new Error(`${symbol} wasn’t saved: ${err.message}`); });
-        setRows((now) => now!.filter((x) => x.id !== r.id)); // gone once saved, so trying again can't log it twice
+        // Gone once saved, so trying again can't log it twice. The same shares in the other list go too.
+        const twins = same(r).map((x) => x.id);
+        setRows((now) => now!.filter((x) => x.id !== r.id && !twins.includes(x.id)));
         done++;
       }
     } catch (err) {
@@ -80,49 +113,75 @@ export function ScreenshotImport({ brokers, onSaved, onClose }: { brokers: strin
     } finally {
       setBusy("");
       if (done) {
-        setSaved(`Saved ${done} ${done === 1 ? "trade" : "trades"}.`);
+        setSaved(`Saved ${done} ${done === 1 ? "line" : "lines"}.`);
         onSaved();
       }
     }
   }
 
+  function line(r: Row) {
+    const trade = r.kind === "trade";
+    const before = already(r);
+    const on = r.include && !before;
+    const others = same(r);
+    const blocked = !on && others.some((x) => x.include);
+    const sum = wrongSum(r);
+    const field = (k: "symbol" | "quantity" | "price" | "fee" | "when") => ({ value: r[k], required: on, onChange: (e: React.ChangeEvent<HTMLInputElement>) => edit(r.id, { [k]: e.target.value }) });
+    return (
+      <li key={r.id}>
+        <label className="pick"><input type="checkbox" checked={on} disabled={Boolean(before) || blocked} onChange={(e) => edit(r.id, { include: e.target.checked })} />{trade ? "I’ve checked this trade" : "I’ve checked this holding"}{r.logged && <span className="muted">Looks already logged at {r.logged}</span>}{before && <span className="muted">You already have {num(before.quantity)} at {before.account}. Log a trade to change it.</span>}</label>
+        {!before && others.length > 0 && <p className="muted wide">{trade ? "Tick this or the holding below, not both: that would count the shares twice." : "Tick this or its trades above, not both: that would count the shares twice. Choose the holding if the screenshot doesn’t show every trade."}</p>}
+        {sum !== null && <p className="wide doubt"><strong>Doesn’t add up.</strong> {num(r.quantity)} × {r.price} is {money(sum)}, but the screenshot’s total was read as {money(r.total)}. Check the quantity and price.</p>}
+        <label>Symbol<input {...field("symbol")} /></label>
+        {trade && <label>Side<select required={on} value={r.side} onChange={(e) => edit(r.id, { side: e.target.value })}><option value="">Choose</option><option value="BUY">Buy</option><option value="SELL">Sell</option></select></label>}
+        <label>Quantity<input type="number" step="any" min="0" {...field("quantity")} /></label>
+        <label>{trade ? "Price" : "Average cost"}<input type="number" step="any" min="0" {...field("price")} /></label>
+        {trade && <label>Fee<input type="number" step="any" min="0" {...field("fee")} /></label>}
+        <label>Currency<select required={on} value={r.currency} onChange={(e) => edit(r.id, { currency: e.target.value })}><option value="">Choose</option>{CURRENCIES.map((c) => <option key={c}>{c}</option>)}</select></label>
+        {trade && <label className="when">Date and time<input type="datetime-local" {...field("when")} /></label>}
+        {r.shown && <p className="muted wide">Your local time. The screenshot says {r.shown}.</p>}
+      </li>
+    );
+  }
+
   return (
     <section>
-      <div className="section-head"><h2>Log trades from a screenshot</h2></div>
+      <div className="section-head"><h2>Add from a screenshot</h2></div>
       <div className="card shot">
-        <label>Screenshot of your broker’s filled orders
+        {!key && shared === undefined ? <p className="muted" role="status">Loading…</p> : !key && !shared ? <KeyForm onSave={setKey} /> : <>
+        <label>Screenshot of your filled orders or your holdings
           <input type="file" accept="image/*" disabled={Boolean(busy)} onChange={(e) => { read(e.target.files?.[0]); e.target.value = ""; }} />
         </label>
         <p className="muted">The picture is sent to Google’s Gemini AI to be read. Daybook doesn’t keep it, but Google may. Crop out your name and account number first.</p>
+        <p className="muted">{key ? "Using your own Gemini key." : "Using Daybook’s Gemini key, which has a daily limit."} <a className="more" href="#/profile/settings">{key ? "Change it in Settings" : "Use your own key"}</a></p>
+        </>}
         <p role="status">{busy || saved}</p>
         {error && <p className="error" role="alert">{error}</p>}
-        {skipped > 0 && <p>{skipped} {skipped === 1 ? "trade was" : "trades were"} left out: Daybook only supports USD and SGD.</p>}
-        {rows && rows.length === 0 && !saved && <p>No completed trades found in that screenshot.</p>}
+        {skipped > 0 && <p>{skipped} {skipped === 1 ? "line was" : "lines were"} left out: Daybook only supports USD and SGD.</p>}
+        {rows && rows.length === 0 && !saved && <p>No completed trades or holdings found in that screenshot.</p>}
         {rows && rows.length > 0 && (
           <form onSubmit={save}>
-            <p><strong>Check every figure against your screenshot.</strong> AI can misread numbers, and saved trades can’t be edited or deleted.</p>
-            <label>Broker these trades were made at<BrokerInput value={broker} used={brokers} onChange={setBroker} /></label>
+            <p><strong>Check each line against your screenshot, fix anything that’s wrong, then tick it.</strong> Only ticked lines are saved. You can edit them later in History, but not delete them.</p>
+            <label>Broker<BrokerInput value={broker} used={brokers} onChange={setBroker} /></label>
             <div className="review">
               <img src={preview} alt="The screenshot you chose" />
-              <ul>
-                {rows.map((r) => {
-                  const field = (k: "symbol" | "quantity" | "price" | "fee" | "when") => ({ value: r[k], required: r.include, disabled: !r.include, onChange: (e: React.ChangeEvent<HTMLInputElement>) => edit(r.id, { [k]: e.target.value }) });
-                  return (
-                    <li key={r.id}>
-                      <label className="pick"><input type="checkbox" checked={r.include} onChange={(e) => edit(r.id, { include: e.target.checked })} />Log this trade{r.logged && <span className="muted">Looks already logged at {r.logged}</span>}</label>
-                      <label>Symbol<input {...field("symbol")} /></label>
-                      <label>Side<select required={r.include} disabled={!r.include} value={r.side} onChange={(e) => edit(r.id, { side: e.target.value })}><option value="">Choose</option><option value="BUY">Buy</option><option value="SELL">Sell</option></select></label>
-                      <label>Quantity<input type="number" step="any" min="0" {...field("quantity")} /></label>
-                      <label>Price<input type="number" step="any" min="0" {...field("price")} /></label>
-                      <label>Fee<input type="number" step="any" min="0" {...field("fee")} /></label>
-                      <label>Currency<select required={r.include} disabled={!r.include} value={r.currency} onChange={(e) => edit(r.id, { currency: e.target.value })}><option value="">Choose</option>{CURRENCIES.map((c) => <option key={c}>{c}</option>)}</select></label>
-                      <label className="when">Date and time<input type="datetime-local" {...field("when")} /></label>
-                    </li>
-                  );
-                })}
-              </ul>
+              <div>
+                {(["trade", "position"] as const).filter((kind) => rows.some((r) => r.kind === kind)).map((kind) => (
+                  <div key={kind}>
+                    <h3>{kind === "trade" ? "Trades" : "Holdings"}</h3>
+                    {kind === "position" && (
+                      <>
+                        <label>Held since<input type="date" required={chosen.some((r) => r.kind === "position")} value={since} onChange={(e) => setSince(e.target.value)} /></label>
+                        <p className="muted">A rough date is fine. Dividends and this year’s profit are counted from then.</p>
+                      </>
+                    )}
+                    <ul>{rows.filter((r) => r.kind === kind).map(line)}</ul>
+                  </div>
+                ))}
+              </div>
             </div>
-            <button type="submit" disabled={Boolean(busy) || chosen.length === 0}>Save {chosen.length} {chosen.length === 1 ? "trade" : "trades"}</button>
+            {twice && <p className="error" role="alert">You’ve ticked a holding and its trades. Untick one, or the shares will be counted twice.</p>}
+            <button type="submit" disabled={Boolean(busy) || chosen.length === 0 || twice}>Save {chosen.length} {chosen.length === 1 ? "line" : "lines"}</button>
           </form>
         )}
         <button type="button" className="secondary" onClick={onClose}>Close</button>

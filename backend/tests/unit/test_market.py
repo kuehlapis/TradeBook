@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pandas as pd
@@ -99,15 +99,34 @@ def test_a_busy_stock_does_not_crowd_out_the_others(monkeypatch: pytest.MonkeyPa
         return [{"url": f"{symbol}{i}", "published": f"2026-01-{30 - i}", "symbol": symbol} for i in range(many)]
 
     monkeypatch.setattr(market, "_headlines", stories)
-    news = [n["symbol"] for n in market.get_news(["BUSY", "QUIET", "SLOW"])]
-    assert len(news) == market.MAX_NEWS
-    assert {"QUIET", "SLOW"} < set(news)
+    news = market.get_news(["BUSY", "QUIET", "SLOW"], limit=9)
+    assert len(news) == 9
+    assert {n["symbols"][0] for n in news} == {"BUSY", "QUIET", "SLOW"}
+    assert len(market.get_news(["BUSY", "QUIET", "SLOW"])) == 22
+
+
+def test_one_story_about_two_stocks_is_listed_once_under_both(monkeypatch: pytest.MonkeyPatch) -> None:
+    shared = {"url": "same", "published": "2026-01-01"}
+    monkeypatch.setattr(market, "_headlines", lambda symbol: [shared])
+    assert [n["symbols"] for n in market.get_news(["AAPL", "TSLA"])] == [["AAPL", "TSLA"]]
+    assert "symbols" not in shared  # the cached copy is left alone
     assert market.get_news([]) == []
 
 
-def test_only_stocks_funds_and_indices_can_be_found_or_added() -> None:
+def test_only_stocks_funds_and_indices_can_be_found_or_added(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [q["symbol"] for q in market.get_quotes(["^GDAXI", "BTC-USD", "AAPL"])] == ["^GDAXI", "AAPL"]
     assert market.search("nikkei") == [{"symbol": "^N225", "name": "Nikkei 225"}]
+    monkeypatch.setattr(market.yf, "Lookup", None)
+    assert market.search(" Nikkei") != []  # remembered
+    assert market.search("other") == []
+    assert "search:v1:other" not in cache._local  # a failure is not
+
+
+def test_memory_cache_stays_small(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cache, "MAX_LOCAL", 2)
+    for key in ("a", "b", "a", "c"):
+        cache.save(key, key, 60)
+    assert list(cache._local) == ["a", "c"]
 
 
 @pytest.mark.parametrize(
@@ -150,3 +169,50 @@ def test_candles_use_exchange_time_skip_gaps_and_survive_yahoo_failing(monkeypat
     cache.save("candles:v2:^STI:5m", first, -1)  # now stale
     assert market.get_candles("^STI", "5m") == first
     assert len(asked) == 2
+
+
+class FakeReports:
+    down = False
+
+    def __init__(self, symbol: str) -> None:
+        if FakeReports.down:
+            raise ConnectionError
+        self.info = {
+            "quoteType": "EQUITY",
+            "exchangeTimezoneName": "Asia/Singapore",
+            "financialCurrency": "SGD",
+            "isEarningsDateEstimate": False,
+        }
+        quarters = {pd.Timestamp("2026-09-30"): [5.0, 2.0], pd.Timestamp("2025-06-30"): [None, None]}
+        self.quarterly_income_stmt = pd.DataFrame(quarters, index=["Operating Revenue", "Net Income"])
+
+    def get_earnings_dates(self, limit: int) -> pd.DataFrame:
+        soon = pd.Timestamp.now("America/New_York").normalize() + timedelta(days=3, hours=17)
+        reported = pd.to_datetime(["2026-11-04 17:00", "2026-08-05 16:00"]).tz_localize("America/New_York")
+        columns = {
+            "EPS Estimate": [0.9, 0.8, 1.02, None],
+            "Reported EPS": [None, None, 0.98, 0.5],
+            "Surprise(%)": [None, None, -4.18, None],
+        }
+        return pd.DataFrame(columns, index=[soon + timedelta(days=90), soon, *reported])
+
+
+def test_earnings_use_the_exchanges_own_date_and_survive_an_outage(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(market.yf, "Ticker", FakeReports)
+    first = market.get_earnings("D05.SI")
+    assert (first["next"]["expected"], first["next"]["estimated"]) == (0.8, False)  # the nearest of the two
+    assert first["next"]["days"] >= 3
+    assert first["past"][0]["at"].startswith("2026-11-05T06:00")  # still 4 November in New York
+    assert (first["past"][0]["surprise"], first["past"][1]["expected"]) == (-4.18, None)
+    assert first["quarters"] == [{"ended": "2026-09-30", "revenue": 5.0, "profit": 2.0}]
+
+    monkeypatch.setattr(FakeReports, "down", True)
+    cache.save("earnings:v1:D05.SI", cache.load(["earnings:v1:D05.SI"])["earnings:v1:D05.SI"].value, -1)
+    assert market.get_earnings("D05.SI") == first
+    assert market.get_earnings("NEW")["failed"]
+
+
+def test_a_report_date_that_has_passed_is_not_shown_as_coming() -> None:
+    old = {**market.NO_EARNINGS, "next": {"at": "2026-01-05T16:00:00-05:00", "expected": 1.0, "estimated": False}}
+    cache.save("earnings:v1:AAPL", old, 60)
+    assert market.get_earnings("AAPL")["next"] is None

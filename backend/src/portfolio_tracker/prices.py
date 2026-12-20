@@ -1,5 +1,6 @@
 """Latest prices from Yahoo Finance (covers US and SGX tickers like D05.SI), cached briefly."""
 
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
@@ -7,13 +8,16 @@ import yfinance as yf
 
 from portfolio_tracker import cache
 
+logger = logging.getLogger(__name__)
+
 TTL_SECONDS = 60
 
 
 def _fetch(symbol: str) -> Decimal | None:
     try:
         price = yf.Ticker(symbol).fast_info["last_price"]  # not .get(): yfinance's .get skips the lookup and returns None
-    except Exception:  # unknown symbol or Yahoo hiccup: show no price rather than fail the page
+    except Exception as e:  # unknown symbol or Yahoo hiccup: show no price rather than fail the page
+        logger.warning("Yahoo price failed for %s: %r", symbol, e)
         return None
     # str() first: Decimal(float) would carry the float's binary noise into money maths.
     return Decimal(str(price)).quantize(Decimal("0.0001")) if price else None

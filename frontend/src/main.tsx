@@ -1,10 +1,30 @@
-import { StrictMode } from "react";
+import { Component, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./styles.css";
 
+// A bug while drawing a page would otherwise leave it blank.
+class Catch extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <main className="center" role="alert">
+        <h1>Something went wrong</h1>
+        <p>Your saved trades are safe. Reload the page to carry on.</p>
+        <button onClick={() => { window.location.hash = "#/"; window.location.reload(); }}>Reload Daybook</button>
+      </main>
+    );
+  }
+}
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    <Catch>
+      <App />
+    </Catch>
   </StrictMode>,
 );

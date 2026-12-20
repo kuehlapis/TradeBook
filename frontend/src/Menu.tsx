@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 
-// A toolbar button that opens a list. It closes on a click elsewhere, on Escape, and after a choice unless `keepOpen`.
-export function Menu({ label, name, keepOpen = false, children }: { label: string; name: string; keepOpen?: boolean; children: ReactNode }) {
+// A toolbar button that opens a list, or an "i" that opens a note when there is no label. It closes on a click elsewhere, on Escape, and after a choice unless `keepOpen`.
+export function Menu({ label, name, keepOpen = false, children }: { label?: string; name: string; keepOpen?: boolean; children: ReactNode }) {
   const box = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const away = (e: PointerEvent) => { if (!box.current!.contains(e.target as Node)) box.current!.open = false; };
@@ -14,14 +14,16 @@ export function Menu({ label, name, keepOpen = false, children }: { label: strin
   };
   return (
     <details
-      className="menu"
+      className={label ? "menu" : "menu info"}
       ref={box}
       onKeyDown={(e) => { if (e.key === "Escape" && box.current!.open) { e.preventDefault(); close(); } }}
       onBlur={(e) => { if (e.relatedTarget && !box.current!.contains(e.relatedTarget)) box.current!.open = false; }}
     >
-      <summary aria-label={`${name}: ${label}`}>
+      <summary aria-label={label ? `${name}: ${label}` : name}>
         {label}
-        <svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" /></svg>
+        {label
+          ? <svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" /></svg>
+          : <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><circle cx="11" cy="11" r="9" /><path d="M11 10v5M11 6.8v.2" /></svg>}
       </summary>
       <div className="options" role="group" aria-label={name} onClick={(e) => { if (!keepOpen && (e.target as Element).closest("button")) close(); }}>{children}</div>
     </details>

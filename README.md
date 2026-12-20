@@ -18,7 +18,7 @@ Migrations run automatically on start.
 
 `PT_REDIS_URL` is optional: it shares cached prices, charts and news between restarts. Without it, the app caches in its own memory.
 
-`GEMINI_API_KEY` is optional: it turns on "Upload screenshot", which sends the picture to Google's Gemini and fills in the trades for the user to check. If anyone but you uses the site, use a key on a paid plan: on the free plan Google's staff may read what is sent, and its terms say not to send personal information. The daily limits are `MAX_READS_PER_USER` and `MAX_READS_PER_SITE` in `api.py`.
+"Upload screenshot" sends the picture to Google's Gemini, which hands back trades and holdings for the user to check. The prompt and the models are in `backend/src/portfolio_tracker/prompt.yml`. Users can enter their own Gemini key: it stays in their browser, is passed on with each upload, and is never saved or logged by the server. `GEMINI_API_KEY` is optional: it is used for anyone who has not entered their own, up to `MAX_READS_PER_USER` and `MAX_READS_PER_SITE` a day (in `api.py`). Use a key on a paid plan for that: on the free plan Google's staff may read what is sent.
 
 ## Develop
 
