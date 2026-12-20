@@ -54,7 +54,12 @@ def test_trades_and_positions_come_from_their_own_tools_with_digits_untouched() 
     gemini = Gemini(
         [call("add_trades", broker="moomoo", trades=[TRADE]), call("add_positions", broker=None, positions=[POSITION])]
     )
-    assert read_screenshot(b"jpeg", "key", gemini) == {"broker": "moomoo", "trades": [READ], "positions": [POSITION]}
+    assert read_screenshot(b"jpeg", "key", gemini) == {
+        "broker": "moomoo",
+        "trades": [READ],
+        "positions": [POSITION],
+        "problems": [],
+    }
     assert len(gemini.sent) == 1  # no paid round just to say goodbye
     first = gemini.sent[0]
     assert (first["model"], first["store"], first["input"][0]["content"][0]["data"]) == (MODEL, False, "anBlZw==")
@@ -117,6 +122,14 @@ def test_the_moment_of_a_trade(change: dict[str, Any], at: str | None) -> None:
     assert read_screenshot(b"jpeg", "key", gemini)["trades"][0]["at"] == at
 
 
+def test_a_hidden_figure_is_reported_and_left_empty() -> None:
+    report = call("report_problem", reason="The quantity on the last line is covered.")
+    hidden = {**TRADE, "quantity": None}
+    found = read_screenshot(b"jpeg", "key", Gemini([report], [report, call("add_trades", broker=None, trades=[hidden])]))
+    assert found["problems"] == ["The quantity on the last line is covered."]  # said twice, shown once
+    assert found["trades"][0]["quantity"] is None
+
+
 def test_a_broken_tool_does_not_lose_the_rest(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(screenshots.market, "search", None)
     gemini = Gemini([call("find_symbol", name="DBS")], [call("add_positions", broker=None, positions=[POSITION])])
@@ -125,7 +138,7 @@ def test_a_broken_tool_does_not_lose_the_rest(monkeypatch: pytest.MonkeyPatch) -
 
 def test_a_picture_without_trades_finds_nothing() -> None:
     gemini = Gemini([Step(type="model_output")])
-    assert read_screenshot(b"jpeg", "key", gemini) == {"broker": None, "trades": [], "positions": []}
+    assert read_screenshot(b"jpeg", "key", gemini) == {"broker": None, "trades": [], "positions": [], "problems": []}
 
 
 def test_it_gives_up_instead_of_looping_forever() -> None:
@@ -138,7 +151,7 @@ def test_it_gives_up_instead_of_looping_forever() -> None:
 def test_the_fallback_model_starts_again_when_the_first_fails() -> None:
     lost = call("add_trades", broker="wrong", trades=[TRADE])
     gemini = Gemini([lost, call("nonsense")], Busy(), [call("add_positions", broker=None, positions=[POSITION])])
-    assert read_screenshot(b"jpeg", "key", gemini) == {"broker": None, "trades": [], "positions": [POSITION]}
+    assert read_screenshot(b"jpeg", "key", gemini) == {"broker": None, "trades": [], "positions": [POSITION], "problems": []}
     assert [(s["model"], len(s["input"])) for s in gemini.sent] == [(MODEL, 1), (MODEL, 5), (FALLBACK, 1)]
 
 
@@ -157,7 +170,7 @@ def test_a_wrong_prompt_file_stops_the_app_from_starting(wrong: dict[str, Any]) 
 
 
 def test_declared_schemas_have_no_references() -> None:
-    assert [d["name"] for d in DECLARED] == ["find_symbol", "add_trades", "add_positions"]
+    assert [d["name"] for d in DECLARED] == ["find_symbol", "report_problem", "add_trades", "add_positions"]
     assert "$ref" not in json.dumps(DECLARED)
 
 

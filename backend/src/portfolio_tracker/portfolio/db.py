@@ -88,6 +88,7 @@ journal = Table(
 
 Event = Trade | Split | Dividend
 CORRECTION = "correction"  # holds a whole trade, under the id of the one it replaces
+DELETION = "deletion"  # holds only the id of the trade to leave out
 KINDS: dict[str, type[Event]] = {"trade": Trade, "split": Split, "dividend": Dividend}
 
 
@@ -215,12 +216,28 @@ def correct(conn: Connection, user_id: int, trade: Trade) -> None:
     conn.execute(insert(trade_events).values(row))
 
 
+def remove(conn: Connection, user_id: int, trade_id: str) -> None:
+    """Leaves the trade out from now on. Its row stays, like the earlier versions of a corrected trade."""
+    row = {"event_id": str(uuid.uuid4()), "kind": DELETION, "ts": func.now(), "payload": {"id": trade_id}, "user_id": user_id}
+    conn.execute(insert(trade_events).values(row))
+    # Journal entries about it are the user's own writing, so they stay, without the link.
+    conn.execute(update(journal).where(journal.c.user_id == user_id, journal.c.trade_id == trade_id).values(trade_id=None))
+
+
+def lock(conn: Connection, user_id: int) -> None:
+    """One change to a user's trades at a time, until the transaction ends. Otherwise two could both pass the same check."""
+    conn.execute(select(func.pg_advisory_xact_lock(user_id)))
+
+
 def load(conn: Connection, user_id: int) -> list[Event]:
     rows = conn.execute(
         select(trade_events.c.kind, trade_events.c.payload).where(trade_events.c.user_id == user_id).order_by(trade_events.c.seq)
     )
     events: dict[str, Event] = {}
     for kind, payload in rows:
+        if kind == DELETION:
+            events.pop(payload["id"], None)
+            continue
         event = _from_payload("trade" if kind == CORRECTION else kind, payload)
         events[event.id] = event  # a correction takes the place of the trade it corrects
     return list(events.values())

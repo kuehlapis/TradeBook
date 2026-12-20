@@ -476,3 +476,41 @@ def test_earnings_cover_the_watchlist_and_only_known_symbols(
     assert ada.get("/api/stocks/KO/earnings").json() == report
     assert login("bob").get("/api/stocks/KO/earnings").status_code == 404
     assert guest.get("/api/market/UNKNOWN/earnings").status_code == 404
+
+
+def test_the_same_trade_is_not_logged_twice_by_accident(login: Callable[[str], TestClient]) -> None:
+    ada = login("ada")
+    at = "2026-01-05T15:30:10Z"
+    assert buy(ada, ts=at).status_code == 201
+    again = buy(ada, qty="10.0", account="MAIN", ts="2026-01-05T23:30:45+08:00")  # the same minute, written differently
+    assert (again.status_code, again.json()["detail"]) == (409, "You've already logged this AAPL trade at main.")
+    assert buy(ada, ts=at, repeat="true").status_code == 201  # two equal purchases do happen
+    for other in ({"qty": "11"}, {"price": "101"}, {"account": "Tiger"}):
+        assert buy(ada, ts=at, **other).status_code == 201
+    assert buy(ada, ts="2026-01-05T15:31:00Z").status_code == 201
+    assert buy(login("bob"), ts=at).status_code == 201
+
+
+def test_deleting_a_trade(login: Callable[[str], TestClient], pg_url: str) -> None:
+    ada, bob = login("ada"), login("bob")
+    at = "2026-01-05T15:30:00Z"
+    trade = buy(ada, "AAPL", ts=at).json()
+    buy(ada, "KO")
+    url = f"/api/trades/{trade['id']}"
+    ada.put(url, json={"symbol": "AAPL", "side": "BUY", "quantity": "12", "price": "100", "account": "main"})
+    ada.post("/api/journal", files=JPEG, data={"symbol": "AAPL", "note": "why", "trade_id": trade["id"]})
+    assert bob.delete(url).status_code == 404
+    assert ada.delete(url).status_code == 200
+    assert [t["symbol"] for t in ada.get("/api/trades").json()] == ["KO"]
+    assert [p["symbol"] for p in ada.get("/api/positions").json()] == ["KO"]
+    entry = ada.get("/api/journal").json()
+    entry = (entry["entries"] if isinstance(entry, dict) else entry)[0]
+    assert (entry["note"], entry["trade_id"]) == ("why", None)  # the journal entry is kept
+    assert ada.delete(url).status_code == 404
+    assert (
+        ada.put(url, json={"symbol": "AAPL", "side": "BUY", "quantity": "1", "price": "1", "account": "main"}).status_code == 404
+    )
+    assert buy(ada, "AAPL", ts=at).status_code == 201  # no longer a duplicate
+    with create_engine(pg_url).connect() as conn:  # what was deleted is still on record
+        rows = conn.execute(text("SELECT count(*) FROM trade_events WHERE payload->>'id' = :id"), {"id": trade["id"]})
+        assert rows.scalar_one() == 3

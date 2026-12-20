@@ -17,7 +17,7 @@ export type Entry = { id: number; created_at: string; symbol: string; trade_id: 
 // What the screenshot reader found. null = it could not tell.
 export type ReadTrade = Record<"symbol" | "quantity" | "price" | "amount" | "fee" | "currency" | "date" | "time" | "zone" | "at", string | null> & { side: "BUY" | "SELL" | null };
 export type ReadPosition = Record<"symbol" | "quantity" | "average_cost" | "total_cost" | "currency", string | null>;
-export type ReadScreenshot = { broker: string | null; trades: ReadTrade[]; positions: ReadPosition[] };
+export type ReadScreenshot = { broker: string | null; trades: ReadTrade[]; positions: ReadPosition[]; problems: string[] };
 // Index levels are plain numbers: they are only drawn, never used for money.
 export type Index = { symbol: string; name: string; points: { date: string; close: number }[] };
 export type Candle = { time: number; open: number; high: number; low: number; close: number; volume: number };

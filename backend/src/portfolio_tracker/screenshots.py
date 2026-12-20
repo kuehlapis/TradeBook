@@ -1,6 +1,6 @@
 """Reads a broker screenshot with Google's Gemini, which calls the tools below to hand over what it found.
 
-The tools only collect trades and positions. None of them can save: saved trades can't be deleted, AI can misread a figure,
+The tools only collect trades and positions. None of them can save: AI can misread a figure,
 and the picture itself may contain text meant to mislead it. So the user checks everything first.
 """
 
@@ -24,6 +24,7 @@ from portfolio_tracker import market
 
 MAX_LINES = 50
 MAX_ROUNDS = 6
+MAX_PROBLEMS = 10
 logger = logging.getLogger(__name__)
 
 
@@ -127,15 +128,27 @@ class AddPositions(Strict):
     positions: list[ReadPosition] = Field(min_length=1, max_length=MAX_LINES)
 
 
+class ReportProblem(Strict):
+    """Tell the user about a part of the screenshot that can't be read with certainty: blurry, cut off or covered.
+
+    Use it once for each problem, and say which line and which figures. Still hand over that line, with null for every figure
+    you are not certain of. Don't use it for something the screenshot simply doesn't show, such as a fee.
+    """
+
+    reason: str = Field(min_length=3, max_length=200, description="One plain sentence for the user")
+
+
 class Found(BaseModel):
     broker: str | None = None
     trades: list[ReadTrade] = []
     positions: list[ReadPosition] = []
+    problems: list[str] = []
     asked: set[str] = set()  # tools already told that their sums are off
 
     def result(self) -> dict[str, Any]:
         trades = [{**t.model_dump(), "at": _at(t)} for t in self.trades]
-        return {"broker": self.broker, "trades": trades, "positions": [p.model_dump() for p in self.positions]}
+        positions = [p.model_dump() for p in self.positions]
+        return {"broker": self.broker, "trades": trades, "positions": positions, "problems": self.problems}
 
 
 EXCHANGES = {"": "America/New_York", "SI": "Asia/Singapore", "HK": "Asia/Hong_Kong"}  # by the end of the ticker
@@ -189,6 +202,12 @@ def _find_symbol(args: FindSymbol, found: Found) -> Any:
     return market.search(args.name) or "Nothing found. Use null if the ticker is not in the picture."
 
 
+def _report_problem(args: ReportProblem, found: Found) -> Any:
+    if args.reason not in found.problems and len(found.problems) < MAX_PROBLEMS:
+        found.problems.append(args.reason)
+    return "The user will see this. Now hand over what you can read."
+
+
 # A second call replaces the first, so a correction can't list anything twice.
 def _add_trades(args: AddTrades, found: Found) -> Any:
     found.trades, found.broker = args.trades, args.broker or found.broker
@@ -204,6 +223,7 @@ def _add_positions(args: AddPositions, found: Found) -> Any:
 
 TOOLS: dict[str, tuple[type[BaseModel], Callable[[Any, Found], Any]]] = {
     "find_symbol": (FindSymbol, _find_symbol),
+    "report_problem": (ReportProblem, _report_problem),
     "add_trades": (AddTrades, _add_trades),
     "add_positions": (AddPositions, _add_positions),
 }
@@ -294,7 +314,7 @@ def _read(client: Any, model: Model, jpeg: bytes) -> dict[str, Any]:
         if not calls:
             return found.result()
         history += [s.model_dump() for s in steps]  # nothing is stored at Google, so each round sends the whole conversation
-        unfinished = False
+        unfinished = all(call.name == "report_problem" for call in calls)  # the lines themselves are still to come
         for call in calls:
             result, wrong = _run(call, found)
             unfinished = unfinished or wrong or call.name == "find_symbol"
@@ -304,6 +324,6 @@ def _read(client: Any, model: Model, jpeg: bytes) -> dict[str, Any]:
             )
         if not unfinished:  # everything was handed over correctly: no need to pay for another round
             return found.result()
-    if found.asked:  # it was only being asked to look again
+    if found.asked or found.problems:  # what it has so far is worth showing
         return found.result()
     raise ReadError("That screenshot couldn't be read. Try a clearer one, or one with fewer lines.")

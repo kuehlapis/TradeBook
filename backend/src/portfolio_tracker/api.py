@@ -55,6 +55,10 @@ class TradeIn(Line):
     notes: str = Field(default="", max_length=2000)
 
 
+class NewTrade(TradeIn):
+    repeat: bool = False  # the user says it is a second, identical trade
+
+
 class JournalEdit(BaseModel):
     note: str = Field(max_length=5000)
     trade_id: str | None = None
@@ -284,14 +288,23 @@ def create_app(
             tags=(body.notes,) if body.notes else (),
         )
 
-    def record(body: TradeIn, user_id: int, opening: bool = False) -> dict[str, Any]:
+    def same_trade(a: Trade, b: Trade) -> bool:
+        def key(t: Trade) -> tuple[Any, ...]:
+            return t.account, t.symbol, t.side, t.quantity, t.price, t.ts.astimezone(UTC).replace(second=0, microsecond=0)
+
+        return key(a) == key(b)
+
+    def record(body: TradeIn, user_id: int, opening: bool = False, repeat: bool = True) -> dict[str, Any]:
         try:
             with engine.begin() as conn:
+                db.lock(conn, user_id)
                 book = db.rebuild(conn, user_id)
                 trade = to_trade(str(uuid.uuid4()), body.ts or datetime.now(UTC), body, book)
                 held = book.positions.get((trade.account, trade.symbol))
                 if opening and held and held.quantity != 0:
                     raise HTTPException(409, f"You already have {trade.symbol} at {trade.account}. Log a trade to change it.")
+                if not repeat and any(isinstance(e, Trade) and same_trade(e, trade) for e in db.load(conn, user_id)):
+                    raise HTTPException(409, f"You've already logged this {trade.symbol} trade at {trade.account}.")
                 # Dry-run on the user's current book first, so a bad trade (e.g. currency mismatch) is never stored.
                 book.apply(trade)
                 db.append(conn, user_id, trade)
@@ -300,13 +313,14 @@ def create_app(
         return _trade_out(trade)
 
     @app.post("/api/trades", status_code=201)
-    def add_trade(body: TradeIn, user_id: User) -> dict[str, Any]:
-        return record(body, user_id)
+    def add_trade(body: NewTrade, user_id: User) -> dict[str, Any]:
+        return record(body, user_id, repeat=body.repeat or body.ts is None)  # without a time there is nothing to compare
 
     @app.put("/api/trades/{trade_id}")
     def edit_trade(trade_id: str, body: TradeIn, user_id: User) -> dict[str, Any]:
         try:
             with engine.begin() as conn:
+                db.lock(conn, user_id)
                 events = db.load(conn, user_id)
                 old = next((e for e in events if e.id == trade_id and isinstance(e, Trade)), None)
                 if old is None:
@@ -324,6 +338,20 @@ def create_app(
         except PortfolioError as e:
             raise HTTPException(422, str(e)) from e
         return _trade_out(trade)
+
+    @app.delete("/api/trades/{trade_id}")
+    def delete_trade(trade_id: str, user_id: User) -> dict[str, bool]:
+        try:
+            with engine.begin() as conn:
+                db.lock(conn, user_id)
+                events = db.load(conn, user_id)
+                if not any(e.id == trade_id and isinstance(e, Trade) for e in events):
+                    raise HTTPException(404, "That trade isn't in your portfolio")
+                PortfolioEngine.replay([e for e in events if e.id != trade_id])  # the rest of the book must still add up
+                db.remove(conn, user_id, trade_id)
+        except PortfolioError as e:
+            raise HTTPException(422, str(e)) from e
+        return {"ok": True}
 
     def check_opening(symbol: str, since: date | datetime) -> datetime:
         """When a holding bought before the user came here may start: midnight at its exchange."""

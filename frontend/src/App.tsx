@@ -489,6 +489,23 @@ const monthOf = (ts: string) => { const d = new Date(ts); return `${d.getFullYea
 function History({ positions, trades: logged, brokers, onChanged }: { positions: Position[]; trades: TradeRow[]; brokers: string[]; onChanged: () => void }) {
   const [editing, setEditing] = useState<TradeRow | null>(null);
   const [changed, setChanged] = useState("");
+  const [failed, setFailed] = useState("");
+
+  async function remove(t: TradeRow) {
+    const what = `${t.side === "BUY" ? "buy" : "sell"} of ${num(t.quantity)} ${t.symbol} at ${t.account} on ${new Date(t.ts).toLocaleDateString(undefined, { dateStyle: "medium" })}`;
+    const soldLater = t.side === "BUY" && logged.some((o) => o.side === "SELL" && o.symbol === t.symbol && o.account === t.account && o.ts > t.ts);
+    if (!window.confirm(`Delete this ${what}? Your holdings and profit will change. This can’t be undone.${soldLater ? `\n\nYou sold ${t.symbol} there later, so your holding may go below zero.` : ""}${explained.includes(t.id) ? "\n\nIts journal entry is kept, without the link to this trade." : ""}`)) return;
+    setChanged("");
+    setFailed("");
+    try {
+      await api(`/trades/${encodeURIComponent(t.id)}`, { method: "DELETE" });
+      if (editing?.id === t.id) setEditing(null);
+      setChanged(`Deleted the ${t.symbol} trade.`);
+    } catch (e) {
+      setFailed(`Couldn’t delete the ${t.symbol} trade: ${(e as Error).message}`);
+    }
+    onChanged();
+  }
   const trades = [...logged].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts)); // they arrive in the order they were logged
   const [period, setPeriod] = useState(""); // "" is all time, "2026" a year, "2026-12" a month
   const [symbol, setSymbol] = useState("");
@@ -564,6 +581,7 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
       {editing && <TradeForm key={editing.id} editing={editing} positions={positions} brokers={brokers} onClose={() => setEditing(null)} onSaved={() => { setChanged(`Saved your changes to the ${editing.symbol} trade.`); setEditing(null); onChanged(); }} />}
       <section>
         <div className="section-head"><h2>Trades</h2><span role="status">{changed}</span></div>
+        {failed && <p className="error" role="alert">{failed}</p>}
         {shownTrades.length === 0 ? <p className="muted">No trades match these filters.</p> : (
         <div className="scroll" tabIndex={0} role="region" aria-label="Trades">
           <table>
@@ -581,7 +599,7 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
                   <td className="r">{money(t.fee)}</td>
                   <td>{t.account}</td>
                   <td className="note">{t.notes} {explained.includes(t.id) && <a className="more" href={tradeJournal(t.id)}>Journal</a>}</td>
-                  <td><button type="button" className="link" aria-label={`Edit ${t.symbol} trade`} onClick={() => { setChanged(""); setEditing(t); }}>Edit</button></td>
+                  <td><button type="button" className="link" aria-label={`Edit ${t.symbol} trade`} onClick={() => { setChanged(""); setFailed(""); setEditing(t); }}>Edit</button> <button type="button" className="link" aria-label={`Delete ${t.symbol} trade`} onClick={() => remove(t)}>Delete</button></td>
                 </tr>
               ))}
             </tbody>
@@ -676,18 +694,20 @@ function TradeForm({ positions, brokers, editing, onSaved, onClose }: { position
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState("");
+  const [copy, setCopy] = useState(false); // the server already has this exact trade
   const set = (k: keyof typeof EMPTY) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setForm({ ...form, [k]: e.target.value });
 
-  async function submit(e: React.FormEvent) {
+  async function submit(e: React.SyntheticEvent, repeat = false) {
     e.preventDefault();
     setSaving(true);
     setError("");
     setSaved("");
+    setCopy(false);
     try {
       // The box shows no seconds, so an untouched time is sent back as it was.
       const ts = editing && form.ts === toLocal(new Date(editing.ts)) ? editing.ts : new Date(form.ts).toISOString();
-      const body = JSON.stringify({ ...form, fee: form.fee || "0", ts });
+      const body = JSON.stringify({ ...form, fee: form.fee || "0", ts, ...(!editing && { repeat }) });
       if (editing) {
         await api(`/trades/${encodeURIComponent(editing.id)}`, { method: "PUT", body });
         onSaved();
@@ -698,6 +718,7 @@ function TradeForm({ positions, brokers, editing, onSaved, onClose }: { position
       setSaved(`Saved your ${form.symbol.toUpperCase()} trade at ${form.account}.`);
       onSaved();
     } catch (err) {
+      setCopy(!editing && err instanceof ApiError && err.status === 409);
       setError((err as Error).message);
     } finally {
       setSaving(false);
@@ -714,9 +735,9 @@ function TradeForm({ positions, brokers, editing, onSaved, onClose }: { position
     <section>
       <div className="section-head">
         <h2>{editing ? `Edit ${editing.symbol} trade` : "Log a trade"}</h2>
-        <span className="muted">{editing ? "Your holdings and profit update once you save." : "You can edit it later in History, but not delete it."}</span>
+        <span className="muted">{editing ? "Your holdings and profit update once you save." : "You can edit or delete it later in History."}</span>
       </div>
-      <form onSubmit={submit} className="trade-form">
+      <form onSubmit={(e) => submit(e)} className="trade-form">
         <label className="half">Broker<BrokerInput value={form.account} used={brokers} onChange={(account) => setForm({ ...form, account })} /></label>
         <label className="half">Date and time<input required type="datetime-local" max={localNow()} value={form.ts} onChange={set("ts")} /></label>
         <label>Symbol<input required autoFocus value={form.symbol} onChange={set("symbol")} placeholder="AAPL or D05.SI" /></label>
@@ -736,6 +757,7 @@ function TradeForm({ positions, brokers, editing, onSaved, onClose }: { position
           <button type="button" className="secondary" onClick={onClose}>{editing ? "Cancel" : "Close"}</button>
           <span role="status">{saved}</span>
           {error && <span className="error" role="alert">{error}</span>}
+          {copy && <button type="button" className="link" disabled={saving} onClick={(e) => submit(e, true)}>It’s a second trade, log it</button>}
         </div>
       </form>
     </section>

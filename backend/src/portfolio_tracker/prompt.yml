@@ -25,7 +25,8 @@ prompt: |-
   - Copy figures exactly as shown, as plain numbers without commas or currency signs. Never work out a figure that is not shown.
   - For a trade, use the filled quantity and the average filled price. For a holding, use the average cost, not the market price.
   - broker: the name of the broker or app, only if the screenshot shows its name or logo.
-  - Use null for anything missing, cut off or unreadable. Never guess.
+  - Use null for anything missing, cut off or unreadable. Never guess, and never fill in a figure you are not certain of.
+  - If part of a line is blurry, cut off or covered, also call report_problem to tell the user.
   - Put every trade in one add_trades call and every holding in one add_positions call.
   - If a tool answers with an error, correct the call and try again.
 

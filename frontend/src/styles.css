@@ -116,7 +116,7 @@ form > .pick { display: flex; align-items: center; gap: var(--space-sm); }
 .pick input { width: 20px; min-height: 20px; height: 20px; accent-color: var(--color-accent); }
 .review .when { grid-column: span 2; }
 .review .wide { grid-column: 1 / -1; margin: 0; }
-.review .doubt { padding-left: 12px; border-left: 3px solid var(--color-nervous); }
+.shot .doubt { padding-left: 12px; border-left: 3px solid var(--color-nervous); }
 .trade-form .wide { grid-column: 1 / -1; }
 .trade-form .half { grid-column: span 2; }
 .actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-md); }
@@ -371,3 +371,5 @@ p.note { margin-top: var(--space-md); }
   .reports a { grid-template-columns: minmax(0, 1fr); }
   .reports a > :last-child { text-align: left; }
 }
+td:has(> .link + .link) { white-space: nowrap; }
+td > .link + .link { margin-left: var(--space-md); color: var(--color-loss); }
