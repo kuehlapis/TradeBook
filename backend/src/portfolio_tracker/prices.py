@@ -1,13 +1,13 @@
 """Latest prices from Yahoo Finance (covers US and SGX tickers like D05.SI), cached briefly."""
 
-import time
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 import yfinance as yf
 
+from portfolio_tracker import cache
+
 TTL_SECONDS = 60
-_cache: dict[str, tuple[float, Decimal]] = {}
 
 
 def _fetch(symbol: str) -> Decimal | None:
@@ -19,13 +19,15 @@ def _fetch(symbol: str) -> Decimal | None:
     return Decimal(str(price)).quantize(Decimal("0.0001")) if price else None
 
 
-# shortcut: in-process cache polled by the browser; upgrade to Redis + WebSocket push (spec week 2) for many users.
+# shortcut: the browser polls for prices; upgrade to WebSocket push (spec week 2) for many users.
 def get_prices(symbols: set[str]) -> dict[str, Decimal | None]:
-    now = time.monotonic()
-    stale = [s for s in symbols if s not in _cache or now - _cache[s][0] > TTL_SECONDS]
+    cached = cache.load([f"price:{s}" for s in symbols])
+    found = {s: Decimal(e.value) for s in symbols if (e := cached.get(f"price:{s}"))}
+    stale = [s for s in symbols if f"price:{s}" not in cached or not cached[f"price:{s}"].fresh]
     if stale:
         with ThreadPoolExecutor(max_workers=8) as pool:
             for symbol, price in zip(stale, pool.map(_fetch, stale), strict=True):
                 if price is not None:  # don't cache failures: a Yahoo hiccup is retried on the next request
-                    _cache[symbol] = (now, price)
-    return {s: _cache[s][1] if s in _cache else None for s in symbols}
+                    found[symbol] = price
+                    cache.save(f"price:{symbol}", str(price), TTL_SECONDS)  # text, so no digit is lost
+    return {s: found.get(s) for s in symbols}

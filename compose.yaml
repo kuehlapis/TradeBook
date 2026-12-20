@@ -12,14 +12,21 @@ services:
       interval: 2s
       retries: 15
 
+  redis:
+    image: valkey/valkey:8  # the open-source Redis that Render runs
+    ports: ["127.0.0.1:6380:6379"]
+    command: ["valkey-server", "--save", "", "--maxmemory", "25mb", "--maxmemory-policy", "allkeys-lru"]
+
   app:
     build: .
-    profiles: [app]  # `docker compose up -d` = just Postgres for dev; `--profile app` = the full app
+    profiles: [app]  # `docker compose up -d` = just Postgres and Redis for dev; `--profile app` = the full app
     depends_on:
       postgres: { condition: service_healthy }
+      redis: { condition: service_started }
     env_file: .env
     environment:
       PT_DATABASE_URL: postgresql+psycopg://pt:${PT_DB_PASSWORD:-pt}@postgres:5432/pt
+      PT_REDIS_URL: redis://redis:6379
     ports: ["8000:8000"]
     restart: unless-stopped
 

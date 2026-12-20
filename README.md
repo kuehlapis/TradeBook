@@ -1,6 +1,6 @@
-# Portfolio Tracker
+# Daybook
 
-Log trades, see positions and live P&L. Multi-user, email + password sign-in. See `SPEC.md` for the full plan.
+All your portfolios in one place, whichever brokers you use: positions, live profit and dividends. Multi-user, email + password sign-in. See `SPEC.md` for the full plan.
 
 ## Layout
 
@@ -16,14 +16,18 @@ Log trades, see positions and live P&L. Multi-user, email + password sign-in. Se
 
 Migrations run automatically on start.
 
+`PT_REDIS_URL` is optional: it shares cached prices, charts and news between restarts. Without it, the app caches in its own memory.
+
+`GEMINI_API_KEY` is optional: it turns on "Upload screenshot", which sends the picture to Google's Gemini and fills in the trades for the user to check. If anyone but you uses the site, use a key on a paid plan: on the free plan Google's staff may read what is sent, and its terms say not to send personal information. The daily limits are `MAX_READS_PER_USER` and `MAX_READS_PER_SITE` in `api.py`.
+
 ## Develop
 
 ```
-docker compose up -d                       # Postgres only, on localhost:5433
+docker compose up -d                       # Postgres on localhost:5433, Redis on localhost:6380
 cd backend
 uv run alembic upgrade head
 PT_DATABASE_URL=postgresql+psycopg://pt:pt@localhost:5433/pt PT_SESSION_SECRET=dev PT_HTTPS_ONLY=0 \
-  uv run uvicorn portfolio_tracker.api:create_app --factory --reload
+  PT_REDIS_URL=redis://localhost:6380 uv run uvicorn portfolio_tracker.api:create_app --factory --reload
 # in a second terminal, from the project folder:
 cd frontend && npm install && npm run dev       # http://localhost:5173
 ```
@@ -32,14 +36,14 @@ Checks, from `backend/`: `uv run ruff check . && uv run mypy src && uv run pytes
 
 ## Admin
 
-The first account on a new database needs no invite code; everyone after that does. To make an account an admin, run this
+Anyone can sign up (at most 30 attempts an hour across the site). Emails are not verified. To make an account an admin, run this
 on the database (there is no way to do it through the app):
 
 ```sql
 UPDATE users SET is_admin = true WHERE email = 'you@example.com';
 ```
 
-Admins can create invite codes and reset passwords. They can't see other users' trades.
+Admins can reset passwords. They can't see other users' trades.
 
 ## Deploying for other people
 

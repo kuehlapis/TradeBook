@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from portfolio_tracker import prices
+from portfolio_tracker import cache, prices
 
 
 class FakeTicker:
@@ -23,7 +23,8 @@ class FakeTicker:
 @pytest.fixture(autouse=True)
 def fake_yahoo(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(prices.yf, "Ticker", FakeTicker)
-    monkeypatch.setattr(prices, "_cache", {})
+    monkeypatch.setattr(cache, "_local", {})
+    monkeypatch.setattr(cache, "_redis", lambda: None)
     FakeTicker.calls = 0
 
 
@@ -41,3 +42,9 @@ def test_failures_not_cached() -> None:
     prices.get_prices({"NOPE"})
     prices.get_prices({"NOPE"})
     assert FakeTicker.calls == 2
+
+
+def test_last_known_price_kept_when_refresh_fails() -> None:
+    cache.save("price:BOOM", "12.5000", -1)  # already stale
+    assert prices.get_prices({"BOOM"}) == {"BOOM": D("12.5000")}
+    assert FakeTicker.calls == 1

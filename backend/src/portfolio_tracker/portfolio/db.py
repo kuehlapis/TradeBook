@@ -1,9 +1,7 @@
 """Append-only event store: events go in, positions come out via replay."""
 
 import dataclasses
-import hashlib
 import json
-import secrets
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -14,9 +12,12 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    LargeBinary,
     MetaData,
     String,
     Table,
+    Text,
+    delete,
     false,
     func,
     insert,
@@ -45,16 +46,6 @@ users = Table(
     Column("session_version", Integer, nullable=False, server_default="0"),  # bumping it ends every existing session
 )
 
-invites = Table(
-    "invites",
-    metadata,
-    Column("code_hash", String, primary_key=True),  # only the hash: a leaked table can't be used to register
-    Column("created_by", Integer, ForeignKey("users.id"), nullable=False),
-    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    Column("used_at", DateTime(timezone=True)),
-)
-INVITE_LIFETIME = timedelta(days=7)
-
 trade_events = Table(
     "trade_events",
     metadata,
@@ -64,6 +55,33 @@ trade_events = Table(
     Column("ts", DateTime(timezone=True), nullable=False),
     Column("payload", JSONB, nullable=False),
     Column("user_id", Integer, ForeignKey("users.id"), nullable=False, index=True),
+)
+
+watchlist = Table(
+    "watchlist",
+    metadata,
+    Column("user_id", Integer, ForeignKey("users.id"), primary_key=True),
+    Column("symbol", String, primary_key=True),
+)
+
+screenshot_reads = Table(
+    "screenshot_reads",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("user_id", Integer, ForeignKey("users.id"), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now(), index=True),
+)
+
+journal = Table(
+    "journal",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("user_id", Integer, ForeignKey("users.id"), nullable=False, index=True),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("symbol", String, nullable=False),
+    Column("trade_id", String, nullable=True),  # the event_id of one of this user's trades
+    Column("note", Text, nullable=False),
+    Column("image", LargeBinary, nullable=False),  # shortcut: in the database; move to file storage if Neon fills up
 )
 
 Event = Trade | Split | Dividend
@@ -116,10 +134,6 @@ def get_user(conn: Connection, user_id: int) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
-def has_users(conn: Connection) -> bool:
-    return conn.execute(select(users.c.id).limit(1)).first() is not None
-
-
 def set_password(conn: Connection, user_id: int, password_hash: str, must_change: bool) -> None:
     """Also signs the user out everywhere."""
     conn.execute(
@@ -129,29 +143,55 @@ def set_password(conn: Connection, user_id: int, password_hash: str, must_change
     )
 
 
-def _hash_code(code: str) -> str:
-    return hashlib.sha256(code.encode()).hexdigest()  # fast hash is fine: codes are long and random, unlike passwords
+def count_screenshot_read(conn: Connection, user_id: int) -> tuple[int, int]:
+    """Records one read, then returns how many this user and the whole site made in the last 24 hours, this one included."""
+    conn.execute(insert(screenshot_reads).values(user_id=user_id))
+    mine = func.count().filter(screenshot_reads.c.user_id == user_id)
+    recent = screenshot_reads.c.created_at > func.now() - timedelta(days=1)
+    row = conn.execute(select(mine, func.count()).select_from(screenshot_reads).where(recent)).one()
+    return int(row[0]), int(row[1])
 
 
-def create_invite(conn: Connection, admin_id: int) -> str:
-    code = secrets.token_urlsafe(12)
-    conn.execute(insert(invites).values(code_hash=_hash_code(code), created_by=admin_id))
-    return code
+def get_watchlist(conn: Connection, user_id: int) -> list[str]:
+    return list(conn.execute(select(watchlist.c.symbol).where(watchlist.c.user_id == user_id)).scalars())
 
 
-def use_invite(conn: Connection, code: str) -> bool:
-    """Claims the code. One UPDATE, so two people can't both use it; a rollback frees it again."""
-    stmt = (
-        update(invites)
-        .where(
-            invites.c.code_hash == _hash_code(code),
-            invites.c.used_at.is_(None),
-            invites.c.created_at > func.now() - INVITE_LIFETIME,
-        )
-        .values(used_at=func.now())
-        .returning(invites.c.code_hash)
-    )
-    return conn.execute(stmt).first() is not None
+def is_watched(conn: Connection, symbol: str) -> bool:
+    """By anyone."""
+    return conn.execute(select(watchlist.c.symbol).where(watchlist.c.symbol == symbol).limit(1)).first() is not None
+
+
+def watch(conn: Connection, user_id: int, symbol: str) -> None:
+    conn.execute(pg_insert(watchlist).values(user_id=user_id, symbol=symbol).on_conflict_do_nothing())
+
+
+def unwatch(conn: Connection, user_id: int, symbol: str) -> None:
+    conn.execute(delete(watchlist).where(watchlist.c.user_id == user_id, watchlist.c.symbol == symbol))
+
+
+def add_journal(conn: Connection, user_id: int, symbol: str, trade_id: str | None, note: str, image: bytes) -> int:
+    row = insert(journal).values(user_id=user_id, symbol=symbol, trade_id=trade_id, note=note, image=image)
+    return int(conn.execute(row.returning(journal.c.id)).scalar_one())
+
+
+def list_journal(conn: Connection, user_id: int) -> list[dict[str, Any]]:
+    """Newest first, without the pictures."""
+    columns = (journal.c.id, journal.c.created_at, journal.c.symbol, journal.c.trade_id, journal.c.note)
+    rows = conn.execute(select(*columns).where(journal.c.user_id == user_id).order_by(journal.c.id.desc())).mappings()
+    return [dict(r) for r in rows]
+
+
+def get_journal_image(conn: Connection, user_id: int, entry_id: int) -> bytes | None:
+    return conn.execute(select(journal.c.image).where(journal.c.user_id == user_id, journal.c.id == entry_id)).scalar()
+
+
+def edit_journal(conn: Connection, user_id: int, entry_id: int, trade_id: str | None, note: str) -> None:
+    mine = (journal.c.user_id == user_id, journal.c.id == entry_id)
+    conn.execute(update(journal).where(*mine).values(trade_id=trade_id, note=note))
+
+
+def delete_journal(conn: Connection, user_id: int, entry_id: int) -> None:
+    conn.execute(delete(journal).where(journal.c.user_id == user_id, journal.c.id == entry_id))
 
 
 # Every event read and write takes user_id: that is the only thing keeping users' data apart.

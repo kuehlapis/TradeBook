@@ -1,38 +1,139 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, type Position, type TradeRow, type User } from "./api";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { api, ApiError, type Dividend, type Entry, type Position, type TradeRow, type User } from "./api";
+import { money, num, signed, tone } from "./format";
+import dusk from "./assets/dusk.jpg";
+import { BrokerInput } from "./Broker";
+import { Journal, tradeJournal } from "./Journal";
+import { Home, Markets } from "./Market";
+import { ScreenshotImport } from "./ScreenshotImport";
+
+const MarketDetail = lazy(() => import("./MarketDetail")); // the chart library loads only when a market is opened
 
 const REFRESH_MS = 30_000;
 
-const money = (v: string | null, ccy = "") =>
-  v === null ? "—" : `${ccy} ${Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`.trim();
-const num = (v: string | null) => (v === null ? "—" : Number(v).toLocaleString(undefined, { maximumFractionDigits: 4 }));
-const tone = (v: string | null) => (v === null || Number(v) === 0 ? "" : Number(v) > 0 ? "up" : "down");
+// "2026-12-18" is a date with no time: read it as UTC, or it could show as the day before.
+const day = (v: string, year = true) => new Date(v).toLocaleDateString(undefined, { timeZone: "UTC", day: "numeric", month: "short", ...(year && { year: "numeric" }) });
+
+const isOpen = (p: Position) => Number(p.quantity) !== 0;
+// The API only prices open positions. A closed one needs no price: its result is already final.
+const netPnl = (p: Position) => (isOpen(p) ? p.net_pnl : String(Number(p.realised) - Number(p.fees) + Number(p.dividends)));
+
+const PAGES = { "#/": "Markets", "#/portfolio": "Portfolio", "#/journal": "Journal", "#/account": "Account", "#/admin": "Admin" } as const;
+type Page = keyof typeof PAGES;
+const HISTORY = "#/portfolio/history"; // a tab of the portfolio page
+const TRADE_JOURNAL = tradeJournal(""); // followed by a trade's id
+
+function useHash(): string {
+  const read = () => window.location.hash;
+  const [page, setPage] = useState(read);
+  useEffect(() => {
+    const onChange = () => setPage(read());
+    window.addEventListener("hashchange", onChange);
+    return () => window.removeEventListener("hashchange", onChange);
+  }, []);
+  return page;
+}
+
+// "#/market/%5EGSPC" is one market's own page, "#/stock/AAPL" one of your stocks.
+function detailIn(hash: string): { symbol: string; stock: boolean } | null {
+  const found = hash.match(/^#\/(market|stock)\/(.+)$/);
+  try {
+    return found && { symbol: decodeURIComponent(found[2]), stock: found[1] === "stock" };
+  } catch {
+    return null; // a mangled address
+  }
+}
 
 export default function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined); // undefined = still checking
+  const hash = useHash();
+
+  const open = detailIn(hash);
+  const detail = open && (user || !open.stock) && (
+    <Suspense fallback={<p className="muted" role="status">Loading…</p>}><MarketDetail key={hash} {...open} signedIn={!!user} /></Suspense>
+  );
 
   useEffect(() => {
     api<User>("/me").then(setUser).catch(() => setUser(null));
   }, []);
+  const signOut = useCallback(() => {
+    api("/auth/logout", { method: "POST" }).then(() => setUser(null));
+  }, []);
 
-  if (user === undefined) return <main className="center">Loading…</main>;
-  if (user === null) return <SignIn onSignedIn={setUser} />;
+  if (user === undefined) return <main className="center muted" role="status">Loading…</main>;
+  if (user === null) {
+    const form = hash === "#/sign-in" ? "login" : hash === "#/get-started" ? "register" : null;
+    return (
+      <>
+        <header className={detail ? "bar" : "bar over"}>
+          <div className="wrap">
+            <a className="brand" href="#/">Daybook</a>
+            <div className="join">
+              <a className="button link" href="#/sign-in">Sign in</a>
+              <a className="button" href="#/get-started">Get started</a>
+            </div>
+          </div>
+        </header>
+        {form ? (
+          // key: switching between the two starts with an empty form
+          <SignIn key={form} mode={form} onSignedIn={(u) => { window.location.hash = "#/"; setUser(u); }} />
+        ) : detail ? (
+          <main className="wrap">{detail}</main>
+        ) : (
+          <Home
+            intro={
+              <>
+                <h1>All your portfolios in one place</h1>
+                <p>Bring your trades from every broker together and follow them side by side.</p>
+                <a className="button" href="#/get-started">Start your daybook</a>
+              </>
+            }
+          />
+        )}
+      </>
+    );
+  }
   if (user.must_change_password)
     return (
-      <main className="center">
+      <main className="wrap stack">
         <h1>Choose a new password</h1>
-        <p className="muted">Your password was reset. Enter the temporary one, then pick your own.</p>
+        <p>Your password was reset. Enter the temporary one, then pick your own.</p>
         <ChangePassword onChanged={setUser} />
+        <button className="link" onClick={signOut}>Sign out</button>
       </main>
     );
-  return <Dashboard user={user} onUser={setUser} onSignOut={() => api("/auth/logout", { method: "POST" }).then(() => setUser(null))} />;
+
+  const page: Page = hash in PAGES && (hash !== "#/admin" || user.is_admin) ? (hash as Page) : open?.stock || hash === HISTORY ? "#/portfolio" : hash.startsWith(TRADE_JOURNAL) ? "#/journal" : "#/";
+  const pages = (Object.keys(PAGES) as Page[]).filter((p) => p !== "#/admin" || user.is_admin);
+  return (
+    <>
+      <header className="bar">
+        <div className="wrap">
+          <span className="brand">Daybook</span>
+          <nav aria-label="Main">
+            {pages.map((p) => (
+              <a key={p} href={p} aria-current={p === page ? (detail ? "true" : "page") : undefined}>{PAGES[p]}</a>
+            ))}
+          </nav>
+          <span className="who muted">{user.email}</span>
+          <button className="link" onClick={signOut}>Sign out</button>
+        </div>
+      </header>
+      <main className="wrap">
+        {detail}
+        {!detail && page === "#/" && <Markets />}
+        {!detail && page === "#/portfolio" && <Portfolio history={hash === HISTORY} onExpired={signOut} />}
+        {page === "#/journal" && <Journal tradeId={hash.startsWith(TRADE_JOURNAL) ? decodeURIComponent(hash.slice(TRADE_JOURNAL.length)) : null} />}
+        {page === "#/account" && <Account user={user} onUser={setUser} />}
+        {page === "#/admin" && <Admin />}
+      </main>
+    </>
+  );
 }
 
-function SignIn({ onSignedIn }: { onSignedIn: (u: User) => void }) {
-  const [mode, setMode] = useState<"login" | "register">("login");
+function SignIn({ mode, onSignedIn }: { mode: "login" | "register"; onSignedIn: (u: User) => void }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [invite, setInvite] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const registering = mode === "register";
@@ -42,7 +143,7 @@ function SignIn({ onSignedIn }: { onSignedIn: (u: User) => void }) {
     setBusy(true);
     setError("");
     try {
-      onSignedIn(await api<User>(`/auth/${mode}`, { method: "POST", body: JSON.stringify(registering ? { email, password, invite } : { email, password }) }));
+      onSignedIn(await api<User>(`/auth/${mode}`, { method: "POST", body: JSON.stringify({ email, password }) }));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -51,10 +152,17 @@ function SignIn({ onSignedIn }: { onSignedIn: (u: User) => void }) {
   }
 
   return (
-    <main className="center">
-      <h1>Portfolio Tracker</h1>
-      <p className="muted">Log your trades and see live P&amp;L.</p>
-      <form onSubmit={submit} className="auth-form">
+    <main className="hero sign-in">
+      <img className="photo" src={dusk} alt="" />
+      <div className="scrim" />
+      <div className="wrap">
+      <div className="intro">
+        <h1>Daybook</h1>
+        <p>All your portfolios in one place, whichever brokers you use.</p>
+      </div>
+      <div className="card">
+      <h2>{registering ? "Create your account" : "Sign in"}</h2>
+      <form onSubmit={submit} className="stack">
         <label>Email<input required type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
         <label>
           Password{registering && " (8+ characters)"}
@@ -67,15 +175,14 @@ function SignIn({ onSignedIn }: { onSignedIn: (u: User) => void }) {
             onChange={(e) => setPassword(e.target.value)}
           />
         </label>
-        {registering && (
-          <label>Invite code<input autoComplete="off" value={invite} onChange={(e) => setInvite(e.target.value)} /></label>
-        )}
         <button type="submit" disabled={busy}>{busy ? "…" : registering ? "Create account" : "Sign in"}</button>
         {error && <p className="error" role="alert">{error}</p>}
       </form>
-      <button className="link" onClick={() => { setMode(registering ? "login" : "register"); setError(""); }}>
+      <a className="more" href={registering ? "#/sign-in" : "#/get-started"}>
         {registering ? "Have an account? Sign in" : "New here? Create an account"}
-      </button>
+      </a>
+      </div>
+      </div>
     </main>
   );
 }
@@ -100,7 +207,7 @@ function ChangePassword({ onChanged }: { onChanged: (u: User) => void }) {
   }
 
   return (
-    <form onSubmit={submit} className="auth-form">
+    <form onSubmit={submit} className="stack narrow">
       <label>Current password<input required type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} /></label>
       <label>New password (8+ characters)<input required type="password" minLength={8} autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} /></label>
       <button type="submit" disabled={busy}>{busy ? "…" : "Change password"}</button>
@@ -128,12 +235,6 @@ function Admin() {
     }
   }
 
-  const invite = () =>
-    run(async () => {
-      const r = await api<{ code: string }>("/admin/invites", { method: "POST" });
-      return { label: "Invite code (works once, expires in 7 days)", secret: r.code };
-    });
-
   function reset(e: React.FormEvent) {
     e.preventDefault();
     if (!confirm(`Reset the password for ${email}? They will be signed out everywhere.`)) return;
@@ -144,38 +245,64 @@ function Admin() {
   }
 
   return (
-    <section>
-      <h2>Admin</h2>
-      <form onSubmit={reset} className="trade-form">
-        <button type="button" disabled={busy} onClick={invite}>Create invite code</button>
-        <label className="wide">User's email<input required type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
-        <button type="submit" disabled={busy}>Reset password</button>
-      </form>
-      <div role="status">{result && <p>{result.label}: <code>{result.secret}</code> <small>Copy it now. It won't be shown again.</small></p>}</div>
+    <>
+      <h1>Admin</h1>
+      <section>
+        <form onSubmit={reset} className="stack narrow">
+          <h2>Reset a password</h2>
+          <p className="muted">The user is signed out everywhere and gets a temporary password from you. Emails aren’t verified, so first make sure the request comes from the account’s owner.</p>
+          <label>User’s email<input required type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
+          <button type="submit" className="secondary" disabled={busy}>Reset password</button>
+        </form>
+      </section>
+      <section role="status">
+        {result && (
+          <div className="secret">
+            <span>{result.label}</span>
+            <output>{result.secret}</output>
+            <small>Copy it now. It won’t be shown again.</small>
+          </div>
+        )}
+      </section>
       {error && <p className="error" role="alert">{error}</p>}
-    </section>
+    </>
   );
 }
 
-function Dashboard({ user, onUser, onSignOut }: { user: User; onUser: (u: User) => void; onSignOut: () => void }) {
-  const [positions, setPositions] = useState<Position[]>([]);
-  const [trades, setTrades] = useState<TradeRow[]>([]);
-  const [changing, setChanging] = useState(false);
-  const [updated, setUpdated] = useState<Date | null>(null);
+function Account({ user, onUser }: { user: User; onUser: (u: User) => void }) {
+  const [changed, setChanged] = useState(false);
+  return (
+    <>
+      <h1>Account</h1>
+      <p className="muted">Signed in as {user.email}</p>
+      <section className="stack">
+        <h2>Change password</h2>
+        <p className="muted">This signs you out on your other devices.</p>
+        {changed ? <p role="status">Password changed.</p> : <ChangePassword onChanged={(u) => { onUser(u); setChanged(true); }} />}
+      </section>
+    </>
+  );
+}
+
+function Portfolio({ history, onExpired }: { history: boolean; onExpired: () => void }) {
+  const [data, setData] = useState<{ positions: Position[]; dividends: Dividend[]; trades: TradeRow[]; at: Date } | null>(null);
   const [error, setError] = useState("");
+  const [logging, setLogging] = useState<"form" | "screenshot" | null>(null);
+  const [canRead, setCanRead] = useState(false);
+  useEffect(() => {
+    api<{ enabled: boolean }>("/screenshots").then((r) => setCanRead(r.enabled)).catch(() => {}); // off: the form still works
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
-      const [p, t] = await Promise.all([api<Position[]>("/positions"), api<TradeRow[]>("/trades")]);
-      setPositions(p);
-      setTrades(t);
-      setUpdated(new Date());
+      const [positions, dividends, trades] = await Promise.all([api<Position[]>("/positions"), api<Dividend[]>("/dividends"), api<TradeRow[]>("/trades")]);
+      setData({ positions, dividends, trades, at: new Date() });
       setError("");
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) onSignOut();
+      if (e instanceof ApiError && e.status === 401) onExpired();
       else setError((e as Error).message);
     }
-  }, [onSignOut]);
+  }, [onExpired]);
 
   useEffect(() => {
     refresh();
@@ -184,62 +311,222 @@ function Dashboard({ user, onUser, onSignOut }: { user: User; onUser: (u: User) 
     return () => clearInterval(id);
   }, [refresh]);
 
-  const open = positions.filter((p) => Number(p.quantity) !== 0);
-  const closed = positions.filter((p) => Number(p.quantity) === 0);
+  const [broker, setBroker] = useState<string | null>(null); // null: all of them
+  const brokers = [...new Set(data?.trades.map((t) => t.account))]; // the one used last comes first
+  const here = (row: { account: string }) => broker === null || row.account === broker;
+  const positions = data?.positions.filter(here) ?? [];
+  const trades = data?.trades.filter(here) ?? [];
+  const currencies = [...new Set(positions.map((p) => p.currency))].sort(); // never added together, so totals show one at a time
+  const [chosen, setChosen] = useState("");
+  const ccy = currencies.includes(chosen) ? chosen : currencies[0];
+  const totals = positions.filter((p) => p.currency === ccy);
+  const open = positions.filter(isOpen);
 
   return (
-    <main>
-      <header>
+    <>
+      <div className="title">
         <h1>Portfolio</h1>
-        <span className="muted">{user.email}</span>
-        <button className="link" aria-expanded={changing} onClick={() => setChanging(!changing)}>Change password</button>
-        <button className="link" onClick={onSignOut}>Sign out</button>
-      </header>
-
-      {changing && <ChangePassword onChanged={(u) => { onUser(u); setChanging(false); }} />}
-      {user.is_admin && <Admin />}
-
-      <TradeForm onSaved={refresh} />
-
-      <section>
-        <h2>
-          Positions <small className="muted">{updated && `prices as of ${updated.toLocaleTimeString()}, refresh every 30s`}</small>
-        </h2>
-        {error && <p className="error" role="alert">{error}</p>}
-        {open.length === 0 ? (
-          <p className="muted">No open positions. Log a trade above.</p>
-        ) : (
-          <PositionsTable rows={open} />
+        {!logging && (
+          <div className="join">
+            {canRead && <button className="secondary" onClick={() => setLogging("screenshot")}>Upload screenshot</button>}
+            <button onClick={() => setLogging("form")}>Log trade</button>
+          </div>
         )}
-        {closed.length > 0 && (
-          <>
-            <h3>Closed</h3>
-            <PositionsTable rows={closed} />
-          </>
-        )}
-      </section>
+      </div>
+      {logging === "form" && <TradeForm positions={data?.positions ?? []} brokers={brokers} onSaved={refresh} onClose={() => setLogging(null)} />}
+      {logging === "screenshot" && <ScreenshotImport brokers={brokers} onSaved={refresh} onClose={() => setLogging(null)} />}
 
+      {error && (
+        <section className="state" role="alert">
+          <p className="error">Couldn’t load the latest figures: {error}</p>
+          <button className="secondary" onClick={refresh}>Try again</button>
+        </section>
+      )}
+      {!data && !error && <div className="skeleton" role="status" aria-label="Loading your portfolio"><span /><span /><span /><span /></div>}
+
+      {data && data.trades.length === 0 && data.positions.length === 0 && (
+        <section className="state">
+          <h2>No trades yet</h2>
+          <p>Log your first trade to see its value and profit here.</p>
+          {!logging && <button onClick={() => setLogging("form")}>Log your first trade</button>}
+        </section>
+      )}
+
+      {data && data.positions.length > 0 && (
+        <>
+          <nav className="tabs" aria-label="Portfolio">
+            <a href="#/portfolio" aria-current={history ? undefined : "page"}>Holdings</a>
+            <a href={HISTORY} aria-current={history ? "page" : undefined}>History</a>
+          </nav>
+          {brokers.length > 1 && (
+            <div className="ranges brokers" role="group" aria-label="Broker">
+              {[null, ...brokers].map((b) => <button key={b ?? ""} className="range" aria-pressed={b === broker} onClick={() => setBroker(b)}>{b ?? "All brokers"}</button>)}
+            </div>
+          )}
+          {history ? <History positions={positions} trades={trades} /> : (
+            <>
+              {currencies.length > 1 && (
+                <div className="ranges brokers" role="group" aria-label="Currency of the totals">
+                  {currencies.map((c) => <button key={c} className="range" aria-pressed={c === ccy} onClick={() => setChosen(c)}>{c}</button>)}
+                </div>
+              )}
+              <Summary ccy={ccy} rows={totals} dividends={data.dividends.filter(here)} />
+              {broker === null && brokers.length > 1 && <Brokers positions={totals} />}
+              <section className="ledger">
+                <div className="section-head">
+                  <h2>Positions</h2>
+                  <span className="muted">Prices loaded at {data.at.toLocaleTimeString()}, refreshed every 30 seconds</span>
+                </div>
+                {open.length === 0 ? <p className="muted">No open positions.</p> : <PositionsTable rows={open} />}
+              </section>
+              <Dividends rows={data.dividends.filter(here)} />
+            </>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+// One row per currency: adding USD to SGD would give a meaningless total.
+function Summary({ ccy, rows, dividends }: { ccy: string; rows: Position[]; dividends: Dividend[] }) {
+  const unpriced = rows.filter((p) => isOpen(p) && p.price === null).map((p) => p.symbol);
+  const undated = rows.filter((p) => !unpriced.includes(p.symbol) && (p.day === null || p.ytd === null)).map((p) => p.symbol);
+  const sum = (rows: Position[], pick: (p: Position) => string | null) => rows.reduce((total, p) => total + Number(pick(p) ?? 0), 0);
+  const priced = rows.filter((p) => p.unrealised !== null);
+  const cost = priced.reduce((total, p) => total + Math.abs(Number(p.cost)), 0);
+  const dated = rows.filter((p) => p.day !== null);
+  const next = dividends.filter((d) => d.upcoming && d.currency === ccy).at(-1); // newest first, so the last is the soonest
+  const profit = (name: string, pick: (p: Position) => string | null, base = 0) => {
+    const known = rows.some((p) => pick(p) !== null);
+    const value = sum(rows, pick);
+    return (
+      <div>
+        <dt>{name}</dt>
+        <dd className={known ? tone(value) : ""}>{known ? signed(value) : "—"}{known && base > 0 && <small>{signed((value / base) * 100)}%</small>}</dd>
+      </div>
+    );
+  };
+  return (
+    <>
+      <dl className="summary">
+        <div className="lead"><dt>{ccy} value</dt><dd>{money(sum(rows, (p) => p.market_value))}</dd></div>
+        {profit("Day profit", (p) => p.day, sum(dated, (p) => p.day_base))}
+        {profit("Unrealised", (p) => p.unrealised, cost)}
+        {profit("Year to date", (p) => p.ytd)}
+        {profit("Overall profit", netPnl)}
+        {profit("Realised", (p) => p.realised)}
+        <div><dt>Dividends</dt><dd>{money(sum(rows, (p) => p.dividends))}</dd></div>
+        <div><dt>Fees paid</dt><dd>{money(sum(rows, (p) => p.fees))}</dd></div>
+        <div><dt>Next dividend</dt><dd>{next ? <>{day(next.ex_date, false)}<small>{next.symbol}</small></> : "—"}</dd></div>
+      </dl>
+      {unpriced.length > 0 && <p className="muted">Totals leave out {unpriced.join(", ")}: no price found.</p>}
+      {undated.length > 0 && <p className="muted">Day profit and year to date leave out {undated.join(", ")}: no price history found.</p>}
+      <p className="muted">Day profit covers the latest trading day. Overall profit is realised plus unrealised plus dividends, less fees.</p>
+    </>
+  );
+}
+
+function Brokers({ positions }: { positions: Position[] }) {
+  const groups = new Map<string, Position[]>();
+  for (const p of positions) groups.set(p.account, [...(groups.get(p.account) ?? []), p]);
+  const sum = (rows: Position[], pick: (p: Position) => string | null) =>
+    rows.every((p) => pick(p) === null) ? null : rows.reduce((total, p) => total + Number(pick(p) ?? 0), 0);
+  return (
+    <section>
+      <div className="section-head"><h2>By broker</h2></div>
+      <div className="scroll" tabIndex={0} role="region" aria-label="By broker">
+        <table>
+          <thead>
+            <tr><th>Broker</th><th className="r">Value</th><th className="r">Day profit</th><th className="r">Unrealised</th><th className="r">Year to date</th><th className="r">Overall profit</th></tr>
+          </thead>
+          <tbody>
+            {[...groups].sort(([a], [b]) => a.localeCompare(b)).map(([key, rows]) => (
+              <tr key={key}>
+                <th scope="row">{rows[0].account}</th>
+                <td className="r">{money(sum(rows, (p) => (isOpen(p) ? p.market_value : "0")), rows[0].currency)}</td>
+                {[(p: Position) => p.day, (p: Position) => (isOpen(p) ? p.unrealised : "0"), (p: Position) => p.ytd, netPnl].map((pick, i) => {
+                  const value = sum(rows, pick);
+                  return <td key={i} className={`r ${tone(value)}`}>{signed(value)}</td>;
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+// The month a trade shows under, in the reader's own time zone: "2026-12"
+const monthOf = (ts: string) => { const d = new Date(ts); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
+
+function History({ positions, trades: logged }: { positions: Position[]; trades: TradeRow[] }) {
+  const trades = [...logged].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts)); // they arrive in the order they were logged
+  const [period, setPeriod] = useState(""); // "" is all time, "2026" a year, "2026-12" a month
+  const [symbol, setSymbol] = useState("");
+  const [explained, setExplained] = useState<(string | null)[]>([]); // trades with a journal entry
+  useEffect(() => { api<Entry[]>("/journal").then((all) => setExplained(all.map((e) => e.trade_id))).catch(() => {}); }, []);
+  const months = [...new Set(trades.map((t) => monthOf(t.ts)))].sort().reverse();
+  const years = [...new Set(months.map((m) => m.slice(0, 4)))];
+  const symbols = [...new Set(trades.map((t) => t.symbol))].sort();
+  // A broker filter can take away the choice made here: show everything rather than nothing.
+  const when = [...years, ...months].includes(period) ? period : "";
+  const which = symbols.includes(symbol) ? symbol : "";
+  const shows = (ts: string, of: string) => monthOf(ts).startsWith(when) && (!which || of === which);
+
+  const shownTrades = trades.filter((t) => shows(t.ts, t.symbol));
+  const closed = positions
+    .filter((p) => !isOpen(p))
+    // Newest first, so the first match is the one that closed the position.
+    .flatMap((p) => { const last = trades.find((t) => t.account === p.account && t.symbol === p.symbol); return last ? [{ ...p, closed: last.ts }] : []; })
+    .filter((p) => shows(p.closed, p.symbol))
+    .sort((a, b) => Date.parse(b.closed) - Date.parse(a.closed));
+  return (
+    <>
+      <div className="filters">
+        <label>Period
+          <select value={when} onChange={(e) => setPeriod(e.target.value)}>
+            <option value="">All time</option>
+            {years.map((y) => (
+              <optgroup key={y} label={y}>
+                <option value={y}>All of {y}</option>
+                {months.filter((m) => m.startsWith(y)).map((m) => (
+                  <option key={m} value={m}>{new Date(`${m}-01`).toLocaleDateString(undefined, { timeZone: "UTC", month: "long", year: "numeric" })}</option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+        <label>Symbol
+          <select value={which} onChange={(e) => setSymbol(e.target.value)}>
+            <option value="">All symbols</option>
+            {symbols.map((s) => <option key={s}>{s}</option>)}
+          </select>
+        </label>
+      </div>
       <section>
-        <h2>Trades</h2>
-        {trades.length === 0 ? (
-          <p className="muted">No trades yet.</p>
-        ) : (
-          <div className="scroll">
+        <div className="section-head">
+          <h2>Closed positions</h2>
+          <span className="muted">Listed under the month you closed them, with their profit from start to finish</span>
+        </div>
+        {closed.length === 0 ? <p className="muted">No positions closed{when || which ? " that match these filters" : " yet"}.</p> : (
+          <div className="scroll" tabIndex={0} role="region" aria-label="Closed positions">
             <table>
               <thead>
-                <tr><th>Date</th><th>Symbol</th><th>Side</th><th className="r">Qty</th><th className="r">Price</th><th className="r">Fee</th><th>Account</th><th>Notes</th></tr>
+                <tr><th>Closed</th><th>Symbol</th><th>Broker</th><th>Currency</th><th className="r">Realised</th><th className="r">Dividends</th><th className="r">Fees</th><th className="r">Overall profit</th></tr>
               </thead>
               <tbody>
-                {trades.map((t) => (
-                  <tr key={t.id}>
-                    <td>{new Date(t.ts).toLocaleString()}</td>
-                    <td>{t.symbol}</td>
-                    <td className={t.side === "BUY" ? "up" : "down"}>{t.side}</td>
-                    <td className="r">{num(t.quantity)}</td>
-                    <td className="r">{money(t.price, t.currency)}</td>
-                    <td className="r">{money(t.fee)}</td>
-                    <td>{t.account}</td>
-                    <td>{t.notes}</td>
+                {closed.map((p) => (
+                  <tr key={`${p.account}/${p.symbol}`}>
+                    <td>{new Date(p.closed).toLocaleDateString(undefined, { dateStyle: "medium" })}</td>
+                    <th scope="row"><a href={`#/stock/${encodeURIComponent(p.symbol)}`}>{p.symbol}</a></th>
+                    <td>{p.account}</td>
+                    <td>{p.currency}</td>
+                    <td className={`r ${tone(p.realised)}`}>{signed(p.realised)}</td>
+                    <td className="r">{money(p.dividends)}</td>
+                    <td className="r">{money(p.fees)}</td>
+                    <td className={`r strong ${tone(netPnl(p))}`}>{signed(netPnl(p))}</td>
                   </tr>
                 ))}
               </tbody>
@@ -247,32 +534,96 @@ function Dashboard({ user, onUser, onSignOut }: { user: User; onUser: (u: User) 
           </div>
         )}
       </section>
-    </main>
+      <section>
+        <div className="section-head"><h2>Trades</h2></div>
+        {shownTrades.length === 0 ? <p className="muted">No trades match these filters.</p> : (
+        <div className="scroll" tabIndex={0} role="region" aria-label="Trades">
+          <table>
+            <thead>
+              <tr><th>Date</th><th>Symbol</th><th>Side</th><th className="r">Quantity</th><th className="r">Price</th><th className="r">Fee</th><th>Broker</th><th>Notes</th></tr>
+            </thead>
+            <tbody>
+              {shownTrades.map((t) => (
+                <tr key={t.id}>
+                  <td>{new Date(t.ts).toLocaleDateString(undefined, { dateStyle: "medium" })}</td>
+                  <th scope="row"><a href={`#/stock/${encodeURIComponent(t.symbol)}`}>{t.symbol}</a></th>
+                  <td>{t.side === "BUY" ? "Buy" : "Sell"}</td>
+                  <td className="r">{num(t.quantity)}</td>
+                  <td className="r">{money(t.price, t.currency)}</td>
+                  <td className="r">{money(t.fee)}</td>
+                  <td>{t.account}</td>
+                  <td className="note">{t.notes} {explained.includes(t.id) && <a className="more" href={tradeJournal(t.id)}>Journal</a>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        )}
+      </section>
+    </>
+  );
+}
+
+function Dividends({ rows }: { rows: Dividend[] }) {
+  return (
+    <section>
+      <div className="section-head">
+        <h2>Dividends</h2>
+        <span className="muted">Worked out from the shares you held, before any tax</span>
+      </div>
+      {rows.length === 0 ? <p className="muted">None so far. Dividends appear here once you hold a share on the day before its ex-date.</p> : (
+        <div className="scroll" tabIndex={0} role="region" aria-label="Dividends">
+          <table>
+            <thead>
+              <tr><th>Ex-date</th><th>Symbol</th><th>Broker</th><th className="r">Shares</th><th className="r">Per share</th><th className="r">Amount</th><th>Pay date</th></tr>
+            </thead>
+            <tbody>
+              {rows.map((d) => (
+                <tr key={`${d.account}/${d.symbol}/${d.ex_date}`}>
+                  <td>{day(d.ex_date)}{d.upcoming && <span className="muted"> Upcoming</span>}</td>
+                  <th scope="row"><a href={`#/stock/${encodeURIComponent(d.symbol)}`}>{d.symbol}</a></th>
+                  <td>{d.account}</td>
+                  <td className="r">{num(d.shares)}</td>
+                  <td className="r">{d.per_share === null ? "—" : num(d.per_share)}</td>
+                  <td className="r">{d.upcoming && d.amount !== null && <span className="muted">Estimate </span>}{money(d.amount, d.currency)}</td>
+                  <td>{d.pay_date ? day(d.pay_date) : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="muted note">You get a dividend if you held the share before its ex-date, so it counts as profit from that day. An estimate assumes the same amount as last time.</p>
+    </section>
   );
 }
 
 function PositionsTable({ rows }: { rows: Position[] }) {
   return (
-    <div className="scroll">
+    <div className="scroll" tabIndex={0} role="region" aria-label="Positions">
       <table>
         <thead>
           <tr>
-            <th>Symbol</th><th>Account</th><th className="r">Qty</th><th className="r">Avg cost</th><th className="r">Price</th>
-            <th className="r">Value</th><th className="r">Unrealised</th><th className="r">Realised</th><th className="r">Net P&amp;L</th>
+            <th>Symbol</th><th>Broker</th>
+            <th className="r">Quantity</th><th className="r">Average cost</th><th className="r">Price</th><th className="r">Value</th><th className="r">Day profit</th><th className="r">Unrealised</th>
+            <th className="r">Realised</th><th className="r">Dividends</th><th className="r">Year to date</th><th className="r">Overall profit</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((p) => (
             <tr key={`${p.account}/${p.symbol}`}>
-              <td>{p.symbol}</td>
+              <th scope="row"><a href={`#/stock/${encodeURIComponent(p.symbol)}`}>{p.symbol}</a></th>
               <td>{p.account}</td>
               <td className="r">{num(p.quantity)}</td>
               <td className="r">{money(p.average_cost)}</td>
-              <td className="r">{p.price === null ? <span title="No price found for this symbol">—</span> : money(p.price)}</td>
+              <td className="r">{p.price === null ? <span className="muted">No price</span> : money(p.price)}</td>
               <td className="r">{money(p.market_value, p.currency)}</td>
-              <td className={`r ${tone(p.unrealised)}`}>{money(p.unrealised)}</td>
-              <td className={`r ${tone(p.realised)}`}>{money(p.realised)}</td>
-              <td className={`r ${tone(p.net_pnl)}`}><strong>{money(p.net_pnl, p.currency)}</strong></td>
+              <td className={`r ${tone(p.day)}`}>{signed(p.day)}</td>
+              <td className={`r ${tone(p.unrealised)}`}>{signed(p.unrealised)}</td>
+              <td className={`r ${tone(p.realised)}`}>{signed(p.realised)}</td>
+              <td className="r">{money(p.dividends)}</td>
+              <td className={`r ${tone(p.ytd)}`}>{signed(p.ytd)}</td>
+              <td className={`r strong ${tone(netPnl(p))}`}>{signed(netPnl(p))}</td>
             </tr>
           ))}
         </tbody>
@@ -281,12 +632,15 @@ function PositionsTable({ rows }: { rows: Position[] }) {
   );
 }
 
-const EMPTY = { symbol: "", side: "BUY", quantity: "", price: "", fee: "0", currency: "USD", account: "main", notes: "" };
+const EMPTY = { symbol: "", side: "BUY", quantity: "", price: "", fee: "0", currency: "USD", account: "", notes: "", ts: "" };
+// What a date-and-time box expects: local time, to the minute.
+const localNow = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16); };
 
-function TradeForm({ onSaved }: { onSaved: () => void }) {
-  const [form, setForm] = useState(EMPTY);
+function TradeForm({ positions, brokers, onSaved, onClose }: { positions: Position[]; brokers: string[]; onSaved: () => void; onClose: () => void }) {
+  const [form, setForm] = useState(() => ({ ...EMPTY, account: brokers[0] ?? "", ts: localNow() }));
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState("");
   const set = (k: keyof typeof EMPTY) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setForm({ ...form, [k]: e.target.value });
 
@@ -294,9 +648,11 @@ function TradeForm({ onSaved }: { onSaved: () => void }) {
     e.preventDefault();
     setSaving(true);
     setError("");
+    setSaved("");
     try {
-      await api("/trades", { method: "POST", body: JSON.stringify(form) });
-      setForm({ ...EMPTY, account: form.account, currency: form.currency });
+      await api("/trades", { method: "POST", body: JSON.stringify({ ...form, ts: new Date(form.ts).toISOString() }) });
+      setForm({ ...EMPTY, account: form.account, currency: form.currency, ts: form.ts });
+      setSaved(`Saved your ${form.symbol.toUpperCase()} trade at ${form.account}.`);
       onSaved();
     } catch (err) {
       setError((err as Error).message);
@@ -305,13 +661,22 @@ function TradeForm({ onSaved }: { onSaved: () => void }) {
     }
   }
 
+  const at = positions.find((p) => p.symbol === form.symbol.trim().toUpperCase() && p.account.toLowerCase() === form.account.trim().toLowerCase());
+  const held = Math.max(0, Number(at?.quantity ?? 0));
+  const short = form.side === "SELL" && form.symbol && form.account && Number(form.quantity) > held;
+
   return (
     <section>
-      <h2>Log a trade</h2>
+      <div className="section-head">
+        <h2>Log a trade</h2>
+        <span className="muted">Check it first: saved trades can’t be edited or deleted.</span>
+      </div>
       <form onSubmit={submit} className="trade-form">
-        <label>Symbol<input required value={form.symbol} onChange={set("symbol")} placeholder="AAPL or D05.SI" /></label>
+        <label className="half">Broker<BrokerInput value={form.account} used={brokers} onChange={(account) => setForm({ ...form, account })} /></label>
+        <label className="half">Date and time<input required type="datetime-local" max={localNow()} value={form.ts} onChange={set("ts")} /></label>
+        <label>Symbol<input required autoFocus value={form.symbol} onChange={set("symbol")} placeholder="AAPL or D05.SI" /></label>
         <label>Side
-          <select value={form.side} onChange={set("side")}><option>BUY</option><option>SELL</option></select>
+          <select value={form.side} onChange={set("side")}><option value="BUY">Buy</option><option value="SELL">Sell</option></select>
         </label>
         <label>Quantity<input required type="number" step="any" min="0" value={form.quantity} onChange={set("quantity")} /></label>
         <label>Price<input required type="number" step="any" min="0" value={form.price} onChange={set("price")} /></label>
@@ -319,11 +684,15 @@ function TradeForm({ onSaved }: { onSaved: () => void }) {
         <label>Currency
           <select value={form.currency} onChange={set("currency")}><option>USD</option><option>SGD</option></select>
         </label>
-        <label>Account<input required value={form.account} onChange={set("account")} /></label>
-        <label className="wide">Why I took it<input value={form.notes} onChange={set("notes")} /></label>
-        <button type="submit" disabled={saving}>{saving ? "Saving…" : "Save trade"}</button>
+        <label className="half">Why I took it<input value={form.notes} onChange={set("notes")} /></label>
+        {short && <p className="wide" role="status">You hold {num(String(held))} {form.symbol.toUpperCase()} at {form.account}, so this would open a short position. Check the broker if that’s not what you meant.</p>}
+        <div className="actions">
+          <button type="submit" disabled={saving}>{saving ? "Saving…" : "Save trade"}</button>
+          <button type="button" className="secondary" onClick={onClose}>Close</button>
+          <span role="status">{saved}</span>
+          {error && <span className="error" role="alert">{error}</span>}
+        </div>
       </form>
-      {error && <p className="error" role="alert">{error}</p>}
     </section>
   );
 }

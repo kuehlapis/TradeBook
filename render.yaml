@@ -17,3 +17,17 @@ services:
         generateValue: true
       - key: PT_DATABASE_URL
         sync: false
+      - key: GEMINI_API_KEY # optional: turns on reading trades from screenshots. Use a paid-plan key: see README
+        sync: false
+      - key: PT_REDIS_URL
+        fromService:
+          type: keyvalue
+          name: portfolio-tracker-cache
+          property: connectionString
+
+  - type: keyvalue # Render's Redis. Free: 25 MB, and emptied on restart, which is fine for a cache
+    name: portfolio-tracker-cache
+    plan: free
+    region: singapore # must match the app, to use the private network
+    maxmemoryPolicy: allkeys-lru # when full, drop what was used longest ago
+    ipAllowList: [] # private: nothing on the internet can connect

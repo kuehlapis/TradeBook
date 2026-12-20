@@ -1,0 +1,55 @@
+/* Hallmark · genre: modern-minimal · theme: Dusk (by request) · dusk: ridge/periwinkle-apricot/glass · shape: app screen · signature: the market in smoked glass over mountains at dusk · v2.0.0 */
+/* Adapted for trading: --color-gain and --color-loss are added, always shown with a + or − sign. Every surface is frosted glass over a dimmed blur of the photograph, never near-black. */
+:root {
+  color-scheme: dark;
+  --color-paper: oklch(31% 0.045 310);
+  --color-paper-2: oklch(35% 0.045 310);
+  --color-paper-3: oklch(40% 0.045 310);
+  --color-ink: oklch(96% 0.006 75);
+  --color-ink-2: oklch(92% 0.01 290);
+  --color-muted: oklch(87% 0.014 290);
+  --color-rule: oklch(100% 0 0 / 0.16);
+  --color-edge: oklch(78% 0.02 290);
+  --color-accent: oklch(83% 0.085 280);
+  --color-accent-2: oklch(89% 0.06 280);
+  --color-accent-ink: oklch(19% 0.035 274);
+  --color-focus: oklch(80% 0.1 274);
+  --color-focus-day: oklch(44% 0.13 274);
+  --color-gain: oklch(89% 0.11 160);
+  --color-loss: oklch(85% 0.09 20);
+  --color-gain-line: oklch(82% 0.17 155);
+  --color-loss-line: oklch(72% 0.18 24);
+  --color-calm: oklch(83% 0.1 160);
+  --color-normal: oklch(87% 0.03 268);
+  --color-nervous: oklch(83% 0.15 75);
+  --color-fearful: oklch(54% 0.2 27);
+  --color-fearful-ink: oklch(99% 0.005 27);
+  --color-day-ink: oklch(22% 0.022 268);
+  --color-fog: oklch(94% 0.012 70);
+  --glass: oklch(100% 0 0 / 0.09);
+  --glass-blur: blur(28px);
+  --haze: oklch(30% 0.07 295 / 0.66);
+  --field: oklch(15% 0.03 310 / 0.28);
+  --glass-hi: inset 0 1px 0 oklch(100% 0 0 / 0.35), inset 0 0 0 1px oklch(100% 0 0 / 0.14);
+  --glass-row: oklch(100% 0 0 / 0.1);
+  --shadow-card: 0 24px 48px -24px oklch(20% 0.05 310 / 0.5);
+  --shadow-button: inset 0 1px 0 oklch(100% 0 0 / 0.35);
+  --font-display: "Wix Madefor Display", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Wix Madefor Text", ui-sans-serif, system-ui, sans-serif;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.75rem;
+  --text-2xl: 2.125rem;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 40px;
+  --space-2xl: 64px;
+  --radius-card: 18px;
+  --radius-inner: 10px;
+  --radius-pill: 999px;
+  --dur-short: 160ms;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.3, 1);
+}
