@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Logo } from "./Logo";
 import { api, type Index, type Market as MarketData, type NewsFeed, type Story, type Watchlist } from "./api";
 // Photo: "Pink mountain sunset" by Simon Berger, CC0 (no credit required).
 // https://commons.wikimedia.org/wiki/File:Altmünster_-_Pink_mountain_sunset.jpg
@@ -237,7 +238,7 @@ function RowCells({ index }: { index: Index }) {
   const change = dayChange(index);
   return (
     <>
-      <span>{index.name}{!index.symbol.startsWith("^") && <span className="muted"> {index.symbol}</span>}</span>
+      <span className="named"><Logo symbol={index.symbol} name={index.name} /><span>{index.name}{!index.symbol.startsWith("^") && <span className="muted"> {index.symbol}</span>}</span></span>
       <Sparkline index={index} />
       <span>{level(index.points[index.points.length - 1].close)}</span>
       <span className={changeTone(index, change ?? 0)}>{signed(change)}%</span>
@@ -282,8 +283,12 @@ export const VixNote = () => (
 type Match = { symbol: string; name: string };
 
 // Shows matches while you type. Picking one, pressing Escape or clicking elsewhere closes them.
-function FindMarket({ added, onAdd }: { added: string[]; onAdd: (symbol: string) => void }) {
-  const [text, setText] = useState("");
+// With `field` it is the symbol box of a form: the text belongs to the form, and picking a match fills it in.
+export function FindMarket({ added = [], onAdd, field }: { added?: string[]; onAdd: (symbol: string) => void; field?: { value: string; onChange: (text: string) => void } }) {
+  const id = useId();
+  const [typed, setTyped] = useState("");
+  const [text, setText] = field ? [field.value, field.onChange] : [typed, setTyped];
+  const settled = useRef(field?.value); // what was just picked, or there from the start, needs no search
   const [found, setFound] = useState<Match[] | null>(null); // null = closed
   const [active, setActive] = useState(0);
   const [status, setStatus] = useState("");
@@ -292,7 +297,7 @@ function FindMarket({ added, onAdd }: { added: string[]; onAdd: (symbol: string)
   useEffect(() => {
     setFound(null);
     setStatus("");
-    if (query.length < 2) return;
+    if (query.length < 2 || query === settled.current) return;
     let current = true; // false once more is typed, so a slow early answer can't replace a later one
     const wait = setTimeout(() => {
       setStatus("Searching…");
@@ -300,7 +305,8 @@ function FindMarket({ added, onAdd }: { added: string[]; onAdd: (symbol: string)
         .then((rows) => {
           if (!current) return;
           setFound(rows);
-          setActive(Math.max(0, rows.findIndex((r) => !added.includes(r.symbol))));
+          const exact = rows.findIndex((r) => r.symbol === query.toUpperCase());
+          setActive(Math.max(0, exact >= 0 ? exact : rows.findIndex((r) => !added.includes(r.symbol))));
           setStatus(rows.length ? "" : "Nothing found. Try a shorter name or the Yahoo symbol, such as TSLA or ^STI.");
         })
         .catch((e: Error) => { if (current) setStatus(e.message); });
@@ -310,7 +316,8 @@ function FindMarket({ added, onAdd }: { added: string[]; onAdd: (symbol: string)
 
   function pick(match: Match | undefined) {
     if (!match || added.includes(match.symbol)) return;
-    setText("");
+    if (field) settled.current = match.symbol;
+    else setText("");
     setFound(null);
     onAdd(match.symbol);
   }
@@ -324,16 +331,19 @@ function FindMarket({ added, onAdd }: { added: string[]; onAdd: (symbol: string)
     e.preventDefault();
   }
   const open = Boolean(found?.length);
+  const combobox = { role: "combobox", "aria-expanded": open, "aria-controls": id, "aria-autocomplete": "list", "aria-activedescendant": open ? `${id}-${active}` : undefined, autoComplete: "off", maxLength: 40, value: text, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value), onKeyDown } as const;
   return (
-    <div className="find" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFound(null); }}>
-      <input type="search" aria-label="Add a stock or market" role="combobox" aria-expanded={open} aria-controls="matches" aria-autocomplete="list" aria-activedescendant={open ? `match-${active}` : undefined} autoComplete="off" maxLength={40} placeholder="Search to add a stock or market" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKeyDown} />
+    <div className="find" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) { setFound(null); setStatus(""); } }}>
+      {field
+        ? <label>Symbol<input {...combobox} required autoFocus pattern="[A-Za-z0-9.\-\^=]{1,20}" title="Pick a match, or type the Yahoo symbol, such as AAPL or D05.SI" placeholder="Apple or AAPL" /></label>
+        : <input {...combobox} type="search" aria-label="Add a stock or market" placeholder="Search to add a stock or market" />}
       <p className="options" role="status">{status}</p>
       {found && found.length > 0 && (
-        <ul className="options" id="matches" role="listbox" aria-label="Matches">
+        <ul className="options" id={id} role="listbox" aria-label="Matches">
           {found.map((f, i) => (
             // mousedown would take the focus from the box and close the list before the click lands
-            <li key={f.symbol} id={`match-${i}`} role="option" aria-selected={i === active} aria-disabled={added.includes(f.symbol)} onMouseDown={(e) => e.preventDefault()} onPointerEnter={() => setActive(i)} onClick={() => pick(f)}>
-              <span>{f.name}</span><span className="muted">{added.includes(f.symbol) ? "Added" : f.symbol}</span>
+            <li key={f.symbol} id={`${id}-${i}`} role="option" aria-selected={i === active} aria-disabled={added.includes(f.symbol)} onMouseDown={(e) => e.preventDefault()} onPointerEnter={() => setActive(i)} onClick={() => pick(f)}>
+              <span className="named"><Logo symbol={f.symbol} name={f.name} /><span>{f.name}</span></span><span className="muted">{added.includes(f.symbol) ? "Added" : f.symbol}</span>
             </li>
           ))}
         </ul>

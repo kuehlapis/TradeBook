@@ -1,10 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { Logo, LogoCredit } from "./Logo";
 import { api, ApiError, type Dividend, type Entry, type Position, type TradeRow, type User } from "./api";
 import { money, num, signed, tone } from "./format";
 import dusk from "./assets/dusk.jpg";
 import { BrokerInput } from "./Broker";
 import { Journal, tradeJournal } from "./Journal";
-import { Home, Markets, NEWS } from "./Market";
+import { FindMarket, Home, Markets, NEWS } from "./Market";
 import { forgetKey, GeminiKey } from "./GeminiKey";
 import { ScreenshotImport } from "./ScreenshotImport";
 
@@ -94,6 +95,7 @@ export default function App() {
             }
           />
         )}
+        <LogoCredit />
       </>
     );
   }
@@ -131,6 +133,7 @@ export default function App() {
         {page === "#/profile" && <Profile user={user} hash={hash} onUser={setUser} onSignOut={signOut} />}
         {page === "#/admin" && <Admin />}
       </main>
+      <LogoCredit />
     </>
   );
 }
@@ -317,6 +320,8 @@ function Portfolio({ history, onExpired }: { history: boolean; onExpired: () => 
   const [data, setData] = useState<{ positions: Position[]; dividends: Dividend[]; trades: TradeRow[]; at: Date } | null>(null);
   const [error, setError] = useState("");
   const [logging, setLogging] = useState<"form" | "screenshot" | null>(null);
+  const [notice, setNotice] = useState("");
+  useEffect(() => { if (logging) setNotice(""); }, [logging]);
 
   const refresh = useCallback(async () => {
     try {
@@ -358,7 +363,8 @@ function Portfolio({ history, onExpired }: { history: boolean; onExpired: () => 
           </div>
         )}
       </div>
-      {logging === "form" && <TradeForm positions={data?.positions ?? []} brokers={brokers} onSaved={refresh} onClose={() => setLogging(null)} />}
+      {logging === "form" && <TradeForm positions={data?.positions ?? []} brokers={brokers} onSaved={(message) => { setLogging(null); setNotice(message); refresh(); }} onClose={() => setLogging(null)} />}
+      {!logging && <p className="notice" role="status">{notice}</p>}
       {logging === "screenshot" && <ScreenshotImport brokers={brokers} onSaved={refresh} onClose={() => setLogging(null)} />}
 
       {error && (
@@ -564,7 +570,7 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
                 {closed.map((p) => (
                   <tr key={`${p.account}/${p.symbol}`}>
                     <td>{new Date(p.closed).toLocaleDateString(undefined, { dateStyle: "medium" })}</td>
-                    <th scope="row"><a href={`#/stock/${encodeURIComponent(p.symbol)}`}>{p.symbol}</a></th>
+                    <th scope="row"><span className="named"><Logo symbol={p.symbol} name={p.symbol} /><a href={`#/stock/${encodeURIComponent(p.symbol)}`}>{p.symbol}</a></span></th>
                     <td>{p.account}</td>
                     <td>{p.currency}</td>
                     <td className={`r ${tone(p.realised)}`}>{signed(p.realised)}</td>
@@ -578,7 +584,7 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
           </div>
         )}
       </section>
-      {editing && <TradeForm key={editing.id} editing={editing} positions={positions} brokers={brokers} onClose={() => setEditing(null)} onSaved={() => { setChanged(`Saved your changes to the ${editing.symbol} trade.`); setEditing(null); onChanged(); }} />}
+      {editing && <TradeForm key={editing.id} editing={editing} positions={positions} brokers={brokers} onClose={() => setEditing(null)} onSaved={(message) => { setChanged(message); setEditing(null); onChanged(); }} />}
       <section>
         <div className="section-head"><h2>Trades</h2><span role="status">{changed}</span></div>
         {failed && <p className="error" role="alert">{failed}</p>}
@@ -659,7 +665,7 @@ function PositionsTable({ rows }: { rows: Position[] }) {
         <tbody>
           {rows.map((p) => (
             <tr key={`${p.account}/${p.symbol}`}>
-              <th scope="row"><a href={`#/stock/${encodeURIComponent(p.symbol)}`}>{p.symbol}</a></th>
+              <th scope="row"><span className="named"><Logo symbol={p.symbol} name={p.symbol} /><a href={`#/stock/${encodeURIComponent(p.symbol)}`}>{p.symbol}</a></span></th>
               <td>{p.account}</td>
               <td className="r">{num(p.quantity)}</td>
               <td className="r">{money(p.average_cost)}</td>
@@ -685,7 +691,7 @@ const toLocal = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_0
 const localNow = () => toLocal(new Date());
 
 // Logs a new trade, or changes the one given as `editing`.
-function TradeForm({ positions, brokers, editing, onSaved, onClose }: { positions: Position[]; brokers: string[]; editing?: TradeRow; onSaved: () => void; onClose: () => void }) {
+function TradeForm({ positions, brokers, editing, onSaved, onClose }: { positions: Position[]; brokers: string[]; editing?: TradeRow; onSaved: (message: string) => void; onClose: () => void }) {
   const [form, setForm] = useState(() => {
     if (!editing) return { ...EMPTY, account: brokers[0] ?? "", ts: localNow() };
     const { symbol, side, quantity, price, fee, currency, account, notes, ts } = editing;
@@ -693,7 +699,6 @@ function TradeForm({ positions, brokers, editing, onSaved, onClose }: { position
   });
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState("");
   const [copy, setCopy] = useState(false); // the server already has this exact trade
   const set = (k: keyof typeof EMPTY) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setForm({ ...form, [k]: e.target.value });
@@ -702,7 +707,6 @@ function TradeForm({ positions, brokers, editing, onSaved, onClose }: { position
     e.preventDefault();
     setSaving(true);
     setError("");
-    setSaved("");
     setCopy(false);
     try {
       // The box shows no seconds, so an untouched time is sent back as it was.
@@ -710,13 +714,11 @@ function TradeForm({ positions, brokers, editing, onSaved, onClose }: { position
       const body = JSON.stringify({ ...form, fee: form.fee || "0", ts, ...(!editing && { repeat }) });
       if (editing) {
         await api(`/trades/${encodeURIComponent(editing.id)}`, { method: "PUT", body });
-        onSaved();
+        onSaved(`Saved your changes to the ${editing.symbol} trade.`);
         return;
       }
       await api("/trades", { method: "POST", body });
-      setForm({ ...EMPTY, account: form.account, currency: form.currency, ts: form.ts });
-      setSaved(`Saved your ${form.symbol.toUpperCase()} trade at ${form.account}.`);
-      onSaved();
+      onSaved(`Saved your ${form.symbol.toUpperCase()} trade at ${form.account}.`);
     } catch (err) {
       setCopy(!editing && err instanceof ApiError && err.status === 409);
       setError((err as Error).message);
@@ -740,7 +742,11 @@ function TradeForm({ positions, brokers, editing, onSaved, onClose }: { position
       <form onSubmit={(e) => submit(e)} className="trade-form">
         <label className="half">Broker<BrokerInput value={form.account} used={brokers} onChange={(account) => setForm({ ...form, account })} /></label>
         <label className="half">Date and time<input required type="datetime-local" max={localNow()} value={form.ts} onChange={set("ts")} /></label>
-        <label>Symbol<input required autoFocus value={form.symbol} onChange={set("symbol")} placeholder="AAPL or D05.SI" /></label>
+        <FindMarket
+          field={{ value: form.symbol, onChange: (symbol) => setForm((now) => ({ ...now, symbol })) }}
+          // Singapore listings are priced in SGD and US ones in USD. Others keep what was chosen.
+          onAdd={(symbol) => setForm((now) => ({ ...now, symbol, currency: symbol.endsWith(".SI") ? "SGD" : symbol.includes(".") ? now.currency : "USD" }))}
+        />
         <label>Side
           <select value={form.side} onChange={set("side")}><option value="BUY">Buy</option><option value="SELL">Sell</option></select>
         </label>
@@ -755,7 +761,6 @@ function TradeForm({ positions, brokers, editing, onSaved, onClose }: { position
         <div className="actions">
           <button type="submit" disabled={saving}>{saving ? "Saving…" : editing ? "Save changes" : "Save trade"}</button>
           <button type="button" className="secondary" onClick={onClose}>{editing ? "Cancel" : "Close"}</button>
-          <span role="status">{saved}</span>
           {error && <span className="error" role="alert">{error}</span>}
           {copy && <button type="button" className="link" disabled={saving} onClick={(e) => submit(e, true)}>It’s a second trade, log it</button>}
         </div>

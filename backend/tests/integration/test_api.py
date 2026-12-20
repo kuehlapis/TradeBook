@@ -477,6 +477,11 @@ def test_earnings_cover_the_watchlist_and_only_known_symbols(
     assert login("bob").get("/api/stocks/KO/earnings").status_code == 404
     assert guest.get("/api/market/UNKNOWN/earnings").status_code == 404
 
+    monkeypatch.setattr(api.discussion, "get_discussion", lambda symbol: {"asked": symbol})
+    assert ada.get("/api/stocks/KO/discussion").json() == {"asked": "KO"}
+    assert login("bob").get("/api/stocks/KO/discussion").status_code == 404
+    assert guest.get("/api/market/UNKNOWN/discussion").status_code == 404
+
 
 def test_the_same_trade_is_not_logged_twice_by_accident(login: Callable[[str], TestClient]) -> None:
     ada = login("ada")
@@ -514,3 +519,21 @@ def test_deleting_a_trade(login: Callable[[str], TestClient], pg_url: str) -> No
     with create_engine(pg_url).connect() as conn:  # what was deleted is still on record
         rows = conn.execute(text("SELECT count(*) FROM trade_events WHERE payload->>'id' = :id"), {"id": trade["id"]})
         assert rows.scalar_one() == 3
+
+
+def test_a_misspelled_search_finds_similar_names(login: Callable[[str], TestClient], monkeypatch: pytest.MonkeyPatch) -> None:
+    ada = login("ada")
+    monkeypatch.setattr(api.market, "search", lambda q: [])
+    for typo, symbol in {"micorsoft": "MSFT", "gogle": "GOOG", "nvidea": "NVDA", "singtell": "Z74.SI"}.items():
+        assert ada.get("/api/search", params={"q": typo}).json()[0]["symbol"] == symbol
+    assert ada.get("/api/search", params={"q": "qwertyuiop"}).json() == []
+    monkeypatch.setattr(api.market, "search", lambda q: [{"symbol": "X", "name": "Yahoo's answer"}])
+    assert [f["symbol"] for f in ada.get("/api/search", params={"q": "micorsoft"}).json()] == ["X"]
+
+
+@pytest.mark.parametrize(("key", "given"), [("pk_public", "pk_public"), ("sk_secret", None), ("", None)])
+def test_only_a_publishable_logo_key_reaches_the_browser(
+    pg_url: str, monkeypatch: pytest.MonkeyPatch, key: str, given: str | None
+) -> None:
+    monkeypatch.setenv("LOGO_API_KEY", key)
+    assert client(create_app(pg_url, "test-secret")).get("/api/config").json() == {"logo_key": given}

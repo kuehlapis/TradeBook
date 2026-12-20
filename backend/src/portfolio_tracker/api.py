@@ -22,7 +22,7 @@ from sqlalchemy.exc import OperationalError
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
-from portfolio_tracker import history, market, prices, screenshots
+from portfolio_tracker import discussion, history, market, prices, screenshots
 from portfolio_tracker.passwords import DUMMY_HASH, hash_password, verify_password
 from portfolio_tracker.portfolio import db
 from portfolio_tracker.portfolio.engine import PortfolioEngine
@@ -117,6 +117,10 @@ def create_app(
     if not session_secret or session_secret == "change-me":  # the .env.example value: anyone could forge logins
         raise RuntimeError("PT_SESSION_SECRET must be set to a random value")
     site_key = os.environ.get("GEMINI_API_KEY")  # optional: used for anyone who hasn't entered their own
+    logo_key = os.environ.get("LOGO_API_KEY") or None  # optional: company logos from Logo.dev
+    if logo_key and not logo_key.startswith("pk_"):  # browsers are given this key, so a secret one must never get through
+        logger.error("LOGO_API_KEY is not a publishable key (pk_...), so logos are off")
+        logo_key = None
     engine: Engine = create_engine(database_url, pool_pre_ping=True)
 
     app = FastAPI(title="Daybook")
@@ -189,6 +193,11 @@ def create_app(
         check_known(symbol)
         return market.get_earnings(symbol)
 
+    @app.get("/api/market/{symbol}/discussion")
+    def market_discussion(symbol: str) -> dict[str, Any]:
+        check_known(symbol)
+        return discussion.get_discussion(symbol)
+
     signups: list[float] = []
     # shortcut: sign-up and failed-login counts live in this process's memory; move to Redis if you run several app instances.
     failed_logins: dict[str, list[float]] = defaultdict(list)
@@ -252,6 +261,10 @@ def create_app(
     def logout(request: Request) -> dict[str, str]:
         request.session.clear()
         return {"status": "ok"}
+
+    @app.get("/api/config")
+    def config() -> dict[str, str | None]:
+        return {"logo_key": logo_key}
 
     @app.get("/api/me")
     def me(user: SessionUser) -> dict[str, Any]:
@@ -432,6 +445,11 @@ def create_app(
         check_traded(symbol, user_id)
         return market.get_earnings(symbol)
 
+    @app.get("/api/stocks/{symbol}/discussion")
+    def stock_discussion(symbol: str, user_id: User) -> dict[str, Any]:
+        check_traded(symbol, user_id)
+        return discussion.get_discussion(symbol)
+
     def holdings(user_id: int) -> list[Holding]:
         with engine.connect() as conn:
             events = db.load(conn, user_id)
@@ -489,7 +507,11 @@ def create_app(
 
     @app.get("/api/search")
     def search(q: Annotated[str, Query(min_length=2, max_length=40)], user_id: User) -> list[dict[str, str]]:
-        return market.search(q)
+        found = market.search(q)
+        if found:
+            return found
+        with engine.connect() as conn:  # Yahoo can't handle typos
+            return db.find_similar(conn, q)
 
     def held_by(conn: Connection, user_id: int) -> list[str]:
         return sorted({symbol for (_, symbol), p in db.rebuild(conn, user_id).positions.items() if p.quantity != 0})

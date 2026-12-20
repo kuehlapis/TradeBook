@@ -30,6 +30,7 @@ export type Report = { at: string; days: number; expected: number | null; actual
 export type NextReport = { at: string; days: number; expected: number | null; estimated: boolean };
 export type Earnings = { next: NextReport | null; past: Report[]; quarters: { ended: string; revenue: number | null; profit: number | null }[]; currency: string | null; failed: boolean };
 export type EarningsRow = { symbol: string; name: string; held: boolean; next: NextReport | null; last: Report | null; failed: boolean };
+export type Discussion = { posts: { author: string; handle: string; text: string; at: string; likes: number; replies: number; url: string }[]; failed: boolean };
 export type User = { id: number; email: string; name: string; is_admin: boolean; must_change_password: boolean };
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {

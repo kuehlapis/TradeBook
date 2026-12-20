@@ -5,6 +5,7 @@ import { beat, EarningsPanel, verdict } from "./Earnings";
 import { fmt, signed } from "./format";
 import { movingAverage, rsi } from "./indicators";
 import { changeTone, dayChange, isVix, level, VixNote } from "./Market";
+import { Discussion } from "./Discussion";
 import { Drawings } from "./Drawings";
 import { capture, SaveCapture } from "./Journal";
 import { Menu, Option } from "./Menu";
@@ -149,6 +150,7 @@ export default function MarketDetail({ symbol, stock = false, signedIn }: { symb
         {index && isVix(index) && <VixNote />}
       </section>
       {earnings && <EarningsPanel data={earnings} />}
+      <Discussion key={symbol} symbol={symbol} path={`/${stock ? "stocks" : "market"}/${encodeURIComponent(symbol)}/discussion`} />
       {captured && <SaveCapture key={captured.id} symbol={symbol} picture={captured.picture} onClose={() => setCaptured(null)} />}
     </>
   );

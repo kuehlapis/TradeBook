@@ -19,6 +19,8 @@ services:
         sync: false
       - key: GEMINI_API_KEY # optional: reads screenshots for users without their own key. Use a paid-plan key: see README
         sync: false
+      - key: LOGO_API_KEY # optional: company logos. Logo.dev's publishable key (pk_...), never the secret one
+        sync: false
       - key: PT_REDIS_URL
         fromService:
           type: keyvalue

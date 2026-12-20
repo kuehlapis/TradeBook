@@ -34,6 +34,8 @@ from portfolio_tracker.portfolio.models import Dividend, Side, Split, Trade
 
 metadata = MetaData()
 
+MIN_SIMILAR = 0.4  # "micorsoft" scores 0.44 against Microsoft; unrelated names mostly score under 0.35
+
 users = Table(
     "users",
     metadata,
@@ -64,6 +66,13 @@ watchlist = Table(
     Column("user_id", Integer, ForeignKey("users.id"), primary_key=True),
     Column("symbol", String, primary_key=True),
     Column("hidden", Boolean, nullable=False, server_default=false()),  # held, but taken off the list
+)
+
+companies = Table(  # filled by its migration, only to match misspelled searches
+    "companies",
+    metadata,
+    Column("symbol", String, primary_key=True),
+    Column("name", String, nullable=False),
 )
 
 screenshot_reads = Table(
@@ -222,6 +231,14 @@ def remove(conn: Connection, user_id: int, trade_id: str) -> None:
     conn.execute(insert(trade_events).values(row))
     # Journal entries about it are the user's own writing, so they stay, without the link.
     conn.execute(update(journal).where(journal.c.user_id == user_id, journal.c.trade_id == trade_id).values(trade_id=None))
+
+
+def find_similar(conn: Connection, text: str) -> list[dict[str, str]]:
+    """Companies whose name looks like the text, closest first. Of two equally close, the shorter name wins."""
+    score = func.word_similarity(text, companies.c.name)
+    closest = (score.desc(), func.similarity(text, companies.c.name).desc(), companies.c.symbol)
+    rows = conn.execute(select(companies.c.symbol, companies.c.name).where(score >= MIN_SIMILAR).order_by(*closest).limit(5))
+    return [{"symbol": symbol, "name": name} for symbol, name in rows]
 
 
 def lock(conn: Connection, user_id: int) -> None:

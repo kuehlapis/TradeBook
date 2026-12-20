@@ -373,3 +373,22 @@ p.note { margin-top: var(--space-md); }
 }
 td:has(> .link + .link) { white-space: nowrap; }
 td > .link + .link { margin-left: var(--space-md); color: var(--color-loss); }
+.posts { margin: var(--space-sm) 0 0; padding-block: var(--space-xs); list-style: none; }
+.posts li { padding-block: var(--space-md); }
+.posts li + li { border-top: 1px solid var(--color-rule); }
+.posts p { margin: 0; }
+.posts strong { color: var(--color-ink); }
+.posts .said { max-width: 70ch; margin-block: var(--space-xs); white-space: pre-line; overflow-wrap: anywhere; }
+.posts .more, .elsewhere .more { margin-left: var(--space-sm); }
+.trade-form { position: relative; z-index: 6; } /* its matches float over the sections below */
+.trade-form .find { min-width: 0; }
+.trade-form .find .options { right: auto; width: 340px; max-width: calc(100vw - 2 * var(--space-lg)); }
+.notice { margin: 0; }
+.notice:empty { display: none; }
+.named { display: inline-flex; align-items: center; gap: var(--space-sm); min-width: 0; }
+.logo { position: relative; flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; overflow: hidden; border-radius: 50%; background: var(--glass-row); color: var(--color-ink-2); font-size: var(--text-sm); font-weight: 600; }
+.logo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.credit { padding-block: 0 var(--space-lg); }
+.credit a { color: inherit; }
+th .named { gap: var(--space-xs); }
+th .logo { width: 20px; height: 20px; font-size: 0.7rem; }
