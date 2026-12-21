@@ -30,12 +30,12 @@ def pos(e: PortfolioEngine):
     return e.positions[("main", "AAPL")]
 
 
-def test_fifo_partial_sell() -> None:
+def test_average_cost_partial_sell() -> None:
     e = PortfolioEngine.replay([trade("BUY", 10, 100, 1), trade("BUY", 10, 110, 1), trade("SELL", 15, 120, 1)])
-    assert pos(e).realised == D(250)  # 10x(120-100) + 5x(120-110)
+    assert pos(e).realised == D(225)  # 15x(120-105): sold at the average cost
+    assert pos(e).average_cost == D(105)  # selling leaves it unchanged
     assert pos(e).quantity == D(5)
-    assert pos(e).average_cost == D(110)
-    assert pos(e).net_pnl(D(130)) == D(347)  # 250 + 5x(130-110) - 3 fees
+    assert pos(e).net_pnl(D(130)) == D(347)  # 225 + 5x(130-105) - 3 fees: the same total as before
 
 
 def test_reducing_keeps_average_cost() -> None:

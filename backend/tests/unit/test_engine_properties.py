@@ -52,4 +52,5 @@ def test_money_adds_up(raw: list[tuple[str, int, int, int]], mark: int) -> None:
     engine = PortfolioEngine.replay(trades)
     cash = sum((-t.signed_quantity * t.price - t.fee for t in trades), D(0))
     for p in engine.positions.values():
-        assert p.net_pnl(D(mark)) == cash + p.quantity * D(mark)
+        # An average like 5/3 is not exact, so allow rounding in the 28th digit.
+        assert abs(p.net_pnl(D(mark)) - (cash + p.quantity * D(mark))) < D("1e-15")

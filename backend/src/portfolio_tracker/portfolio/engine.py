@@ -119,3 +119,8 @@ class PortfolioEngine:
 
         if remaining_qty != 0:
             position.lots.append(Lot(trade_id=t.id, opened_at=t.ts, quantity=remaining_qty, price=t.price))
+            # Average cost, as brokers show it: buying more blends the price, selling leaves it unchanged.
+            if len(position.lots) > 1:
+                first = position.lots[0]
+                quantity = position.quantity
+                position.lots = deque([Lot(first.trade_id, first.opened_at, quantity, position.cost_basis / quantity)])
