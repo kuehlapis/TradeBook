@@ -27,6 +27,8 @@ KINDS = {"EQUITY", "ETF", "INDEX"}
 NEWS_SYMBOLS = ("^GSPC", "^IXIC", "^HSI", "D05.SI")  # Yahoo has no headlines for ^STI, so DBS stands in for Singapore
 MAX_NEWS = 9  # on the home page
 TTL_SECONDS = 15 * 60
+QUOTE_SECONDS = 60  # pages ask again every minute, so prices are at most about two minutes old
+NEWS_SECONDS = 5 * 60
 LIST_SECONDS = 24 * 60 * 60
 EARNINGS_SECONDS = 6 * 60 * 60
 MAX_REPORTS = 20  # five years, as far back as the daily chart goes
@@ -102,7 +104,7 @@ def _get_quote(symbol: str) -> dict[str, Any] | None:
             return cast(dict[str, Any] | None, entry.value)
         quote = _index(symbol)
         value = quote or (entry.value if entry else None)  # old figures beat none
-        cache.save(key, value, TTL_SECONDS if quote else RETRY_SECONDS)
+        cache.save(key, value, QUOTE_SECONDS if quote else RETRY_SECONDS)
         return cast(dict[str, Any] | None, value)
 
 
@@ -162,7 +164,7 @@ def _headlines(symbol: str) -> list[dict[str, Any]]:
             return cast(list[dict[str, Any]], entry.value)
         news = _fetch_headlines(symbol)
         data = news or (entry.value if entry else [])
-        cache.save(key, data, TTL_SECONDS if news else RETRY_SECONDS)
+        cache.save(key, data, NEWS_SECONDS if news else RETRY_SECONDS)
         return cast(list[dict[str, Any]], data)
 
 

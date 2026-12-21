@@ -1,6 +1,6 @@
 import { AreaSeries, BarSeries, CandlestickSeries, createChart, createSeriesMarkers, HistogramSeries, LineSeries, type IChartApi, type ISeriesApi, type ISeriesMarkersPluginApi, type Time, type UTCTimestamp } from "lightweight-charts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Candle, type Earnings, type Index, type Market, type Report, type Watchlist } from "./api";
+import { api, useEvery, type Candle, type Earnings, type Index, type Market, type Report, type Watchlist } from "./api";
 import { beat, EarningsPanel, verdict } from "./Earnings";
 import { fmt, signed } from "./format";
 import { movingAverage, rsi } from "./indicators";
@@ -70,11 +70,8 @@ export default function MarketDetail({ symbol, stock = false, signedIn }: { symb
       })
       .catch((e: Error) => latest.current === size && setError(e.message));
   }, [symbol, stock, size]);
-  useEffect(() => {
-    load();
-    const id = setInterval(load, REFRESH_MS);
-    return () => clearInterval(id);
-  }, [load]);
+  useEffect(load, [load]);
+  useEvery(load, REFRESH_MS);
 
   const candles = loaded?.size === size ? loaded.candles : null;
   const show = (view: { size: Size; range: Range | null }) => { setError(""); setView(view); };

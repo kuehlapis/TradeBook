@@ -23,7 +23,6 @@ def _fetch(symbol: str) -> Decimal | None:
     return Decimal(str(price)).quantize(Decimal("0.0001")) if price else None
 
 
-# shortcut: the browser polls for prices; upgrade to WebSocket push (spec week 2) for many users.
 def get_prices(symbols: set[str]) -> dict[str, Decimal | None]:
     cached = cache.load([f"price:{s}" for s in symbols])
     found = {s: Decimal(e.value) for s in symbols if (e := cached.get(f"price:{s}"))}

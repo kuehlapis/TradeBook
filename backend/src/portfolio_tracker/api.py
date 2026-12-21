@@ -15,7 +15,19 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Form, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi import (
+    Depends,
+    FastAPI,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
@@ -24,7 +36,7 @@ from sqlalchemy.exc import OperationalError
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
-from portfolio_tracker import discussion, history, market, prices, screenshots, telegram
+from portfolio_tracker import discussion, history, live, market, prices, screenshots, telegram
 from portfolio_tracker.passwords import DUMMY_HASH, hash_password, verify_password
 from portfolio_tracker.portfolio import db
 from portfolio_tracker.portfolio.engine import PortfolioEngine
@@ -186,6 +198,25 @@ def create_app(
         return user_id
 
     Admin = Annotated[int, Depends(admin_user)]
+
+    hub = live.Hub()
+
+    @app.websocket("/api/live")
+    async def live_prices(socket: WebSocket, symbols: str = "") -> None:
+        """Pushes {symbol, price} as Yahoo sends them. Public data, like the home page, so no sign-in."""
+        wanted = {s for s in symbols.upper().split(",") if live.SYMBOL.match(s)}
+        if not wanted or len(wanted) > live.MAX_SYMBOLS:
+            await socket.close(code=1008)
+            return
+        await socket.accept()
+        queue = await hub.join(wanted)
+        try:
+            while True:
+                await socket.send_json(await queue.get())
+        except (WebSocketDisconnect, RuntimeError):  # the browser left
+            pass
+        finally:
+            hub.leave(queue)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:

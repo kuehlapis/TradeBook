@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 // Money arrives as strings (exact Decimals from the API). Convert to Number only for display.
 export type Position = {
   account: string; symbol: string; currency: string; quantity: string;
@@ -51,4 +52,45 @@ export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
   }
+}
+
+// Runs load every ms while the tab is in view, and at once when the person comes back to it.
+export function useEvery(load: () => unknown, ms: number) {
+  useEffect(() => {
+    const tick = () => { if (!document.hidden) load(); };
+    const id = setInterval(tick, ms);
+    document.addEventListener("visibilitychange", tick);
+    return () => { clearInterval(id); document.removeEventListener("visibilitychange", tick); };
+  }, [load, ms]);
+}
+
+// Prices pushed by the server as they change. Reconnects by itself if the connection drops.
+export function useLive(symbols: string[]): Record<string, number> {
+  const [live, setLive] = useState<Record<string, number>>({});
+  const key = [...new Set(symbols)].sort().slice(0, 60).join(",");
+  useEffect(() => {
+    if (!key) return;
+    let socket: WebSocket;
+    let retry = 0;
+    let stopped = false;
+    const open = () => {
+      socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/live?symbols=${encodeURIComponent(key)}`);
+      socket.onmessage = (e) => {
+        const { symbol, price } = JSON.parse(e.data) as { symbol: string; price: number };
+        setLive((old) => (old[symbol] === price ? old : { ...old, [symbol]: price }));
+      };
+      socket.onclose = () => { if (!stopped) retry = window.setTimeout(open, 5000); };
+    };
+    open();
+    return () => { stopped = true; clearTimeout(retry); socket.close(); };
+  }, [key]);
+  return live;
+}
+
+// The index with its latest close replaced by the live price, so the row, colour and day change all follow it.
+export function withLive(index: Index, live: Record<string, number>): Index {
+  const price = live[index.symbol];
+  const last = index.points.length - 1;
+  if (price === undefined || last < 0) return index;
+  return { ...index, points: [...index.points.slice(0, last), { ...index.points[last], close: price }] };
 }

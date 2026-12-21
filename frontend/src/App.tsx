@@ -1,7 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Logo, LogoCredit } from "./Logo";
 import { Telegram } from "./Telegram";
-import { api, ApiError, type Dividend, type Entry, type Position, type TradeRow, type User } from "./api";
+import { api, useEvery, useLive, ApiError, type Dividend, type Entry, type Position, type TradeRow, type User } from "./api";
 import { money, num, signed, tone } from "./format";
 import dusk from "./assets/dusk.jpg";
 import { BrokerInput } from "./Broker";
@@ -13,6 +13,7 @@ import { ScreenshotImport } from "./ScreenshotImport";
 const MarketDetail = lazy(() => import("./MarketDetail")); // the chart library loads only when a market is opened
 
 const REFRESH_MS = 30_000;
+const LIVE_MS = 10_000;
 
 // "2026-12-18" is a date with no time: read it as UTC, or it could show as the day before.
 const day = (v: string, year = true) => new Date(v).toLocaleDateString(undefined, { timeZone: "UTC", day: "numeric", month: "short", ...(year && { year: "numeric" }) });
@@ -338,12 +339,16 @@ function Portfolio({ history, onExpired }: { history: boolean; onExpired: () => 
     }
   }, [onExpired]);
 
+  useEffect(() => { refresh(); }, [refresh]);
+  useEvery(refresh, REFRESH_MS); // also catches trades added in another tab
+  // Live prices land in the server's cache, so a fresh /positions recomputes values; at most every 10 seconds.
+  const live = useLive(data?.positions.filter(isOpen).map((p) => p.symbol) ?? []);
+  const lastLive = useRef(0);
   useEffect(() => {
+    if (Object.keys(live).length === 0 || Date.now() - lastLive.current < LIVE_MS) return;
+    lastLive.current = Date.now();
     refresh();
-    // shortcut: polling every 30s; upgrade to WebSocket push (spec week 2) for tick-level updates.
-    const id = setInterval(refresh, REFRESH_MS);
-    return () => clearInterval(id);
-  }, [refresh]);
+  }, [live, refresh]);
 
   const [broker, setBroker] = useState<string | null>(null); // null: all of them
   const brokers = [...new Set(data?.trades.map((t) => t.account))]; // the one used last comes first

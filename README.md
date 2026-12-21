@@ -1,28 +1,79 @@
 # TradeBook
 
-All your portfolios in one place, whichever brokers you use: positions, live profit and dividends. Multi-user, email + password sign-in. See `SPEC.md` for the full plan.
+[![CI](https://github.com/kuehlapis/portfolio-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/kuehlapis/portfolio-tracker/actions/workflows/ci.yml)
+[![Live site](https://img.shields.io/badge/live-onrender.com-46E3B7?logo=render&logoColor=white)](https://portfolio-tracker-oy4c.onrender.com)
+![Python](https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2-D71F00?logo=sqlalchemy&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Neon-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-cache-DC382D?logo=redis&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite-646CFF?logo=vite&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white)
+![Gemini](https://img.shields.io/badge/Google_Gemini-8E75B2?logo=googlegemini&logoColor=white)
+![Telegram](https://img.shields.io/badge/Telegram_bot-26A5E4?logo=telegram&logoColor=white)
+![Checked with mypy](https://img.shields.io/badge/mypy-checked-2A6DB2)
+![Ruff](https://img.shields.io/badge/code_style-ruff-D7FF64?logo=ruff&logoColor=black)
 
-## Layout
+**All your portfolios in one place.** TradeBook brings together the trades you make with different brokers, in US dollars and Singapore dollars, and shows them side by side: what you hold, what it's worth right now, your profit and your dividends.
 
-- `backend/`: Python API, portfolio logic, database migrations and tests
-- `frontend/`: React website
-- `Dockerfile`: builds both into one app, so they share one web address
+Live site: https://portfolio-tracker-oy4c.onrender.com
 
-## Run it (Docker)
+## What it does
 
-1. `cp .env.example .env` and fill it in (a random session secret, a DB password). Use `PT_HTTPS_ONLY=0` only for `http://localhost`.
+- **Portfolio:** your holdings for each broker, with live prices, profit for the day and overall, and fees. USD and SGD are never added together.
+- **Trades in three ways:** type them in, add a holding at its average cost, or upload a screenshot from your broker's app. Google's Gemini reads the screenshot, and you check every line before it's saved. Duplicate trades are spotted.
+- **History you can trust:** trades are never overwritten. A correction or deletion is saved as a new record, so the past can always be replayed.
+- **Dividends:** received and expected, with an estimate of the next one.
+- **Markets:** a watchlist with small charts, the market mood from the VIX, and search that copes with typos.
+- **Charts:** candles, moving averages, drawing tools and earnings dates on every stock.
+- **Live prices:** pushed to the page over a WebSocket as they change.
+- **News and discussion:** headlines about your stocks, Bluesky posts, and links to Stocktwits and Reddit.
+- **Journal:** save a picture of a chart with a note, linked to one of your trades.
+- **Telegram bot (read-only):** `/portfolio`, `/price`, `/dividends` and `/news` from your phone.
+- **Company logos** from Logo.dev.
+
+## How it's built
+
+| Part | Technology |
+|---|---|
+| Website | React 19, TypeScript, Vite, Lightweight Charts |
+| Server | Python 3.12+, FastAPI, SQLAlchemy 2, Alembic |
+| Database | PostgreSQL (Neon), with `pg_trgm` for typo search |
+| Cache | Redis, for prices, charts and news |
+| Market data | Yahoo Finance through `yfinance`, including its live price stream |
+| Screenshot reading | Google Gemini |
+| Hosting | Docker on Render (free plan) |
+| Checks | pytest, Hypothesis, ruff, mypy and GitHub Actions |
+
+The website and the server are built into one app, so they share one web address.
+
+- `backend/`: the API, the portfolio maths, database migrations and tests
+- `frontend/`: the React website
+- `Dockerfile`: builds both into one app
+
+## Run it on your computer (Docker)
+
+1. `cp .env.example .env` and fill it in: a random session secret and a database password. Use `PT_HTTPS_ONLY=0` only for `http://localhost`.
 2. `docker compose --profile app up -d --build`
 3. Open http://localhost:8000 and create an account.
 
-Migrations run automatically on start.
+Database migrations run automatically when the app starts.
 
-`PT_REDIS_URL` is optional: it shares cached prices, charts and news between restarts. Without it, the app caches in its own memory.
+## Settings
 
-"Upload screenshot" sends the picture to Google's Gemini, which hands back trades and holdings for the user to check. The prompt and the models are in `backend/src/portfolio_tracker/prompt.yml`. Users can enter their own Gemini key: it stays in their browser, is passed on with each upload, and is never saved or logged by the server. `GEMINI_API_KEY` is optional: it is used for anyone who has not entered their own, up to `MAX_READS_PER_USER` and `MAX_READS_PER_SITE` a day (in `api.py`). Use a key on a paid plan for that: on the free plan Google's staff may read what is sent.
+| Setting | Needed? | What it's for |
+|---|---|---|
+| `PT_SESSION_SECRET` | Yes | Signs the sign-in cookie. Use a long random value |
+| `PT_DATABASE_URL` / `PT_DB_PASSWORD` | Yes | The Postgres database |
+| `PT_HTTPS_ONLY` | Yes | `1` on the live site, so the cookie is sent only over HTTPS |
+| `PT_REDIS_URL` | No | Shares cached prices, charts and news between restarts. Without it, the app caches in its own memory |
+| `GEMINI_API_KEY` | No | Reads screenshots for people who haven't entered their own key, up to a daily limit. Use a paid-plan key: on the free plan Google's staff may read what is sent |
+| `LOGO_API_KEY` | No | Company logos. Use Logo.dev's publishable key (`pk_...`), because browsers can see it |
+| `TELEGRAM_KEY` | No | Turns on the Telegram bot. Use a different bot on your computer from the one on the live site |
 
-`LOGO_API_KEY` is optional: it shows company logos from Logo.dev. Use the publishable key (`pk_...`), because browsers can see it.
-
-`TELEGRAM_KEY` is optional: it turns on the read-only Telegram bot, which users connect in Profile, Settings, Telegram. On Render, Telegram calls the site; on your computer, the app asks Telegram instead. One bot can only do one of these, so make a second bot for local use.
+People can also use their own Gemini key. It stays in their browser, is passed on with each upload, and is never saved or logged by the server. The prompt and the models are in `backend/src/portfolio_tracker/prompt.yml`.
 
 ## Develop
 
@@ -36,21 +87,15 @@ PT_DATABASE_URL=postgresql+psycopg://pt:pt@localhost:5433/pt PT_SESSION_SECRET=d
 cd frontend && npm install && npm run dev       # http://localhost:5173
 ```
 
-Checks, from `backend/`: `uv run ruff check . && uv run mypy src && uv run pytest --cov` (integration tests need Docker running).
+Checks, from `backend/`: `uv run ruff check . && uv run mypy src && uv run pytest --cov`. The integration tests need Docker running.
 
-## Admin
+## Security
 
-Anyone can sign up (at most 30 attempts an hour across the site). Emails are not verified. To make an account an admin, run this
-on the database (there is no way to do it through the app):
+- Passwords are hashed, and sign-in is a signed cookie that page code can't read. Changing your password signs out every device and disconnects Telegram.
+- Every query is limited to the signed-in person's own data.
+- A Content Security Policy lets the browser run only the site's own code.
+- Keep Postgres off the public internet, back it up, and keep secrets in your host's secret store, never in the repository.
 
-```sql
-UPDATE users SET is_admin = true WHERE email = 'you@example.com';
-```
+## Data
 
-Admins can reset passwords. They can't see other users' trades.
-
-## Deploying for other people
-
-- Put it behind HTTPS (e.g. Caddy or a cloud load balancer) and keep `PT_HTTPS_ONLY=1`.
-- Never expose Postgres to the internet; back it up nightly.
-- Store `.env` values in your host's secret manager, not in the repo.
+Market data comes from Yahoo Finance, which has no official free feed and isn't licensed for commercial use. Prices may be delayed, and nothing on the site is financial advice.

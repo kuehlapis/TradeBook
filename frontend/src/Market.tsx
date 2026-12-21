@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Logo } from "./Logo";
-import { api, type Index, type Market as MarketData, type NewsFeed, type Story, type Watchlist } from "./api";
+import { api, useEvery, useLive, withLive, type Index, type Market as MarketData, type NewsFeed, type Story, type Watchlist } from "./api";
 // Photo: "Pink mountain sunset" by Simon Berger, CC0 (no credit required).
 // https://commons.wikimedia.org/wiki/File:Altmünster_-_Pink_mountain_sunset.jpg
 import dusk from "./assets/dusk.jpg";
@@ -50,6 +50,8 @@ export function Home({ intro }: { intro: React.ReactNode }) {
     api<MarketData>("/market").then(setData).catch((e: Error) => setError(e.message));
   }, []);
   useEffect(load, [load]);
+  useEvery(useCallback(() => api<MarketData>("/market").then(setData).catch(() => {}), []), PRICES_MS); // keeps what it has if one try fails
+  const live = useLive(data?.indices.map((i) => i.symbol) ?? []);
 
   return (
     <main>
@@ -59,7 +61,7 @@ export function Home({ intro }: { intro: React.ReactNode }) {
         <div className="wrap">
           <div className="intro">{intro}</div>
           <div className="card">
-            {error ? <Failed error={error} retry={load} /> : data ? <Indices indices={data.indices} /> : loading}
+            {error ? <Failed error={error} retry={load} /> : data ? <Indices indices={data.indices.map((i) => withLive(i, live))} /> : loading}
           </div>
         </div>
       </section>
@@ -69,6 +71,9 @@ export function Home({ intro }: { intro: React.ReactNode }) {
     </main>
   );
 }
+
+const PRICES_MS = 60_000;
+const NEWS_MS = 5 * 60_000;
 
 export const NEWS = "#/news"; // a tab of the markets page
 
@@ -99,6 +104,8 @@ function WatchlistTab() {
       .catch((e: Error) => setError(e.message));
   }, []);
   useEffect(load, [load]);
+  useEvery(useCallback(() => Promise.all([api<MarketData>("/market"), api<Watchlist>("/watchlist")]).then(([market, own]) => { setFeed(own); setData(market); }).catch(() => {}), []), PRICES_MS);
+  const live = useLive([...(data?.indices ?? []), ...(feed?.indices ?? [])].map((i) => i.symbol));
 
   if (error) return <Failed error={error} retry={load} />;
   if (!data || !feed) return loading;
@@ -115,7 +122,7 @@ function WatchlistTab() {
   }
 
   const vix = data.indices.find(isVix);
-  const rows = own.length > 0 ? feed.indices : data.indices.filter((i) => !isVix(i));
+  const rows = (own.length > 0 ? feed.indices : data.indices.filter((i) => !isVix(i))).map((i) => withLive(i, live));
   const missing = own.filter((s) => !feed.indices.some((i) => i.symbol === s));
   return (
     <>
@@ -174,6 +181,7 @@ function NewsTab() {
     return api<NewsFeed>("/news").then(setFeed).catch((e: Error) => setError(e.message));
   }, []);
   useEffect(() => { load(); }, [load]);
+  useEvery(useCallback(() => api<NewsFeed>("/news").then(setFeed).catch(() => {}), []), NEWS_MS);
 
   async function change(method: "PUT" | "DELETE", symbol: string) {
     setChangeError("");
