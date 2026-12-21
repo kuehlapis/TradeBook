@@ -1,13 +1,18 @@
 """Each stock's key past prices, dividends and splits from Yahoo Finance."""
 
+import json
 import logging
+import os
 import threading
 from collections import defaultdict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
+from urllib.parse import urlencode
+from urllib.request import urlopen
 
 import yfinance as yf
 
@@ -20,10 +25,13 @@ logger = logging.getLogger(__name__)
 TTL_SECONDS = 5 * 60
 RETRY_SECONDS = 60
 
+# The database's copy: (load, save). Used when Yahoo fails and the cache is empty, as after a restart.
+Saved = tuple[Callable[[str], dict[str, Any] | None], Callable[[str, dict[str, Any]], None]]
+
 _locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
 
 
-def _text(value: float) -> str:
+def _text(value: float | Decimal) -> str:
     return str(round(float(value), 6))  # drops the float's binary noise
 
 
@@ -56,6 +64,54 @@ def _fetch(symbol: str) -> dict[str, Any] | None:
     return found
 
 
+def _alpha_vantage(symbol: str) -> dict[str, Any] | None:
+    """The same history from Alpha Vantage, for when Yahoo fails. Needs ALPHAVANTAGE_API_KEY."""
+    key = os.environ.get("ALPHAVANTAGE_API_KEY")
+    if not key:
+        return None
+
+    def get(function: str) -> dict[str, Any]:
+        url = "https://www.alphavantage.co/query?" + urlencode({"function": function, "symbol": symbol, "apikey": key})
+        with urlopen(url, timeout=10) as r:  # a fixed https URL, never one a user typed
+            found: dict[str, Any] = json.load(r)
+            return found
+
+    try:
+        daily = get("TIME_SERIES_DAILY")
+        splits = sorted((d["effective_date"], Decimal(d["split_factor"])) for d in get("SPLITS")["data"])
+        paid = get("DIVIDENDS")["data"]
+        meta, rows = daily["Meta Data"], daily["Time Series (Daily)"]  # a KeyError here is a bad symbol or the daily limit
+
+        def later(day: str) -> Decimal:  # Alpha Vantage gives old values in old shares; Yahoo, and this app, use today's
+            ratio = Decimal(1)
+            for at, factor in splits:
+                ratio *= factor if at > day else 1
+            return ratio
+
+        # shortcut: the free daily series is the last 100 days, so year_end_close is None until April; fine for a fallback.
+        closes = sorted((day, Decimal(v["4. close"]) / later(day)) for day, v in rows.items())
+        year = date.fromisoformat(closes[-1][0]).year
+        before = [c for day, c in closes if int(day[:4]) < year]
+        return {
+            "timezone": {"US/Eastern": "America/New_York"}.get(meta["5. Time Zone"], meta["5. Time Zone"]),
+            "last_day": closes[-1][0],
+            "previous_close": _text(closes[-2][1]) if len(closes) > 1 else None,
+            "year": year,
+            "year_end_close": _text(before[-1]) if before else None,
+            "dividends": sorted(
+                (d["ex_dividend_date"], _text(Decimal(d["amount"]) / later(d["ex_dividend_date"])))
+                for d in paid
+                if d["ex_dividend_date"] not in (None, "None") and d["ex_dividend_date"] <= closes[-1][0]
+            ),
+            "splits": [(at, _text(factor)) for at, factor in splits],
+            "ex_date": None,  # shortcut: no upcoming dividend from this source; only the next payment's date is missing
+            "pay_date": None,
+        }
+    except Exception as e:  # unknown symbol, daily limit reached, or the site is down
+        logger.warning("Alpha Vantage history failed for %s: %r", symbol, e)
+        return None
+
+
 def _parse(h: dict[str, Any]) -> History:
     def day(text: str | None) -> date | None:
         return date.fromisoformat(text) if text else None
@@ -77,18 +133,27 @@ def _parse(h: dict[str, Any]) -> History:
     )
 
 
-def _get(symbol: str) -> History | None:
+def _get(symbol: str, saved: Saved | None = None) -> History | None:
     key = f"history:v1:{symbol}"
     with _locks[symbol]:  # the positions and dividends requests arrive together: one fetches, the other waits
         entry = cache.load([key]).get(key)
         value = entry.value if entry else None
         if entry is None or not entry.fresh:
             fetched = _fetch(symbol)
+            try:
+                if saved and not fetched and value is None:
+                    value = saved[0](symbol)
+                if not fetched and value is None:  # last resort: its free key allows 25 calls a day and this makes 3
+                    fetched = _alpha_vantage(symbol)
+                if saved and fetched:
+                    saved[1](symbol, fetched)  # Yahoo's next good fetch replaces an Alpha Vantage copy
+            except Exception as e:  # the saved copy is only a backup: never fail the request over it
+                logger.warning("Saved history failed for %s: %r", symbol, e)
             value = fetched or value
             cache.save(key, value, TTL_SECONDS if fetched else RETRY_SECONDS)
     return _parse(value) if value else None
 
 
-def get_histories(symbols: set[str]) -> dict[str, History | None]:
+def get_histories(symbols: set[str], saved: Saved | None = None) -> dict[str, History | None]:
     with ThreadPoolExecutor(max_workers=8) as pool:
-        return dict(zip(symbols, pool.map(_get, symbols), strict=True))
+        return dict(zip(symbols, pool.map(lambda s: _get(s, saved), symbols), strict=True))

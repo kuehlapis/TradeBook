@@ -60,3 +60,11 @@ def test_duplicate_event_rejected(engine: Engine, uid: int) -> None:
 def test_events_cannot_be_changed(engine: Engine, sql: str) -> None:
     with pytest.raises(DBAPIError, match="append-only"), engine.begin() as conn:
         conn.execute(text(sql))
+
+
+def test_history_is_saved_and_replaced(engine: Engine) -> None:
+    with engine.begin() as conn:
+        assert db.load_history(conn, "ZZTEST") is None
+        db.save_history(conn, "ZZTEST", {"splits": [["2024-06-10", "10"]]})
+        db.save_history(conn, "ZZTEST", {"splits": []})
+        assert db.load_history(conn, "ZZTEST") == {"splits": []}

@@ -25,6 +25,7 @@ from portfolio_tracker import market
 MAX_LINES = 50
 MAX_ROUNDS = 6
 MAX_PROBLEMS = 10
+MAX_LOOKUPS = 10  # each one is a market search, and a misled model could ask for hundreds in one reply
 logger = logging.getLogger(__name__)
 
 
@@ -144,6 +145,7 @@ class Found(BaseModel):
     positions: list[ReadPosition] = []
     problems: list[str] = []
     asked: set[str] = set()  # tools already told that their sums are off
+    lookups: int = 0
 
     def result(self) -> dict[str, Any]:
         trades = [{**t.model_dump(), "at": _at(t)} for t in self.trades]
@@ -199,6 +201,9 @@ class KeyRefused(ReadError):
 
 
 def _find_symbol(args: FindSymbol, found: Found) -> Any:
+    found.lookups += 1
+    if found.lookups > MAX_LOOKUPS:
+        return "No more lookups. Use null for any ticker still unknown, and hand over the lines."
     return market.search(args.name) or "Nothing found. Use null if the ticker is not in the picture."
 
 

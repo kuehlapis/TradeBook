@@ -194,3 +194,12 @@ def test_problems_become_plain_messages_and_the_key_is_never_logged(
         read_screenshot(b"jpeg", "secret-key", gemini)
     assert len(gemini.sent) == (1 if isinstance(answer, WrongKey) else 2)  # a refused key isn't tried twice
     assert "secret-key" not in caplog.text
+
+
+def test_lookups_stop_after_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    searched: list[str] = []
+    monkeypatch.setattr(screenshots.market, "search", lambda name: searched.append(name) or [])
+    many = [Step(type="function_call", id=f"id-{i}", name="find_symbol", arguments={"name": f"Co {i}"}) for i in range(30)]
+    gemini = Gemini(many, [call("add_trades", broker=None, trades=[TRADE])])
+    assert read_screenshot(b"jpeg", "key", gemini)["trades"] == [READ]
+    assert len(searched) == screenshots.MAX_LOOKUPS

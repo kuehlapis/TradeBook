@@ -11,6 +11,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
@@ -137,7 +138,7 @@ def create_app(
     session_secret: str | None = None,
     get_prices: Callable[[set[str]], dict[str, Decimal | None]] = prices.get_prices,
     get_market: Callable[[], dict[str, Any]] = market.get_market,
-    get_histories: Callable[[set[str]], dict[str, History | None]] = history.get_histories,
+    get_histories: Callable[[set[str]], dict[str, History | None]] | None = None,  # default: Yahoo, backed by the database
     read_picture: Callable[[bytes, str], dict[str, Any]] = screenshots.read_screenshot,
 ) -> FastAPI:
     database_url = database_url or os.environ.get("PT_DATABASE_URL")
@@ -152,6 +153,16 @@ def create_app(
         logger.error("LOGO_API_KEY is not a publishable key (pk_...), so logos are off")
         logo_key = None
     engine: Engine = create_engine(database_url, pool_pre_ping=True)
+
+    def load_history(symbol: str) -> dict[str, Any] | None:
+        with engine.connect() as conn:
+            return db.load_history(conn, symbol)
+
+    def save_history(symbol: str, value: dict[str, Any]) -> None:
+        with engine.begin() as conn:
+            db.save_history(conn, symbol, value)
+
+    get_histories = get_histories or partial(history.get_histories, saved=(load_history, save_history))
 
     app = FastAPI(title="TradeBook")
 
@@ -459,8 +470,10 @@ def create_app(
         jpeg = file.file.read(MAX_SCREENSHOT_BYTES + 1)
         if len(jpeg) > MAX_SCREENSHOT_BYTES:
             raise HTTPException(413, "That image is too large")
-        if not jpeg.startswith(b"\xff\xd8\xff"):  # the website turns every image into a JPEG before sending it
-            raise HTTPException(422, "That file isn't a JPEG image")
+        # The website turns every image into a JPEG before sending it. Checking both ends turns away
+        # other files renamed .jpg and pictures cut off on the way.
+        if not (jpeg.startswith(b"\xff\xd8\xff") and jpeg.endswith(b"\xff\xd9")):
+            raise HTTPException(422, "That file isn't a complete JPEG image")
         if not own_key:
             with engine.connect() as conn, conn.begin() as counting:
                 mine, everyone = db.count_screenshot_read(conn, user_id)

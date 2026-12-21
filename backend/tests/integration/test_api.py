@@ -185,12 +185,13 @@ def test_screenshot_is_read_with_the_users_own_key_and_nothing_is_saved(pg_url: 
 
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     c = client(create_app(pg_url, "test-secret", read_picture=read))
-    jpeg = {"file": ("s.jpg", b"\xff\xd8\xff rest")}
+    jpeg = {"file": ("s.jpg", b"\xff\xd8\xff rest\xff\xd9")}
     own = {"X-Gemini-Key": "my-own-gemini-key"}
     assert c.post("/api/screenshots", files=jpeg, headers=own).status_code == 401
     c.post("/api/auth/register", json={"email": new_email("sam"), "password": "long enough"})
     assert c.post("/api/screenshots", files=jpeg).status_code == 422  # there is no shared key to fall back on
     assert c.post("/api/screenshots", files={"file": ("s.svg", b"<svg>")}, headers=own).status_code == 422
+    assert c.post("/api/screenshots", files={"file": ("s.jpg", b"\xff\xd8\xff cut off")}, headers=own).status_code == 422
     assert keys == []
     assert c.post("/api/screenshots", files=jpeg, headers=own).json() == found
     assert keys == ["my-own-gemini-key"]
@@ -206,7 +207,7 @@ def test_the_sites_own_key_is_a_limited_fallback(pg_url: str, monkeypatch: pytes
     monkeypatch.setattr(api, "MAX_READS_PER_USER", 2)
     monkeypatch.setattr(api, "MAX_READS_PER_SITE", 10**6)
     c = client(create_app(pg_url, "test-secret", read_picture=lambda jpeg, key: keys.append(key) or {}))
-    jpeg = {"file": ("s.jpg", b"\xff\xd8\xff rest")}
+    jpeg = {"file": ("s.jpg", b"\xff\xd8\xff rest\xff\xd9")}
     own = {"X-Gemini-Key": "my-own-gemini-key"}
     c.post("/api/auth/register", json={"email": new_email("yan"), "password": "long enough"})
     assert c.get("/api/screenshots").json() == {"shared": True}  # says that there is one, never what it is

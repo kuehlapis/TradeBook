@@ -96,6 +96,14 @@ screenshot_reads = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now(), index=True),
 )
 
+market_history = Table(  # each stock's last good Yahoo history, for when Yahoo is down and the cache is empty
+    "market_history",
+    metadata,
+    Column("symbol", String, primary_key=True),
+    Column("value", JSONB, nullable=False),
+    Column("saved_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
 journal = Table(
     "journal",
     metadata,
@@ -193,6 +201,15 @@ def is_watched(conn: Connection, symbol: str) -> bool:
 def watch(conn: Connection, user_id: int, symbol: str, hidden: bool = False) -> None:
     row = pg_insert(watchlist).values(user_id=user_id, symbol=symbol, hidden=hidden)
     conn.execute(row.on_conflict_do_update(index_elements=["user_id", "symbol"], set_={"hidden": hidden}))
+
+
+def save_history(conn: Connection, symbol: str, value: dict[str, Any]) -> None:
+    row = pg_insert(market_history).values(symbol=symbol, value=value)
+    conn.execute(row.on_conflict_do_update(index_elements=["symbol"], set_={"value": value, "saved_at": func.now()}))
+
+
+def load_history(conn: Connection, symbol: str) -> dict[str, Any] | None:
+    return conn.execute(select(market_history.c.value).where(market_history.c.symbol == symbol)).scalar_one_or_none()
 
 
 def unwatch(conn: Connection, user_id: int, symbol: str) -> None:
