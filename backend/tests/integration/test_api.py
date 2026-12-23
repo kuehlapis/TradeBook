@@ -173,47 +173,52 @@ def test_stock_chart_only_for_stocks_you_traded(
     assert client(app).get("/api/stocks/AAPL").status_code == 401
 
 
-def test_screenshot_is_read_with_the_users_own_key_and_nothing_is_saved(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_screenshot_is_read_and_nothing_is_saved(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
     found = {"broker": "moomoo", "trades": [{"symbol": "AAPL", "side": "BUY", "quantity": "1", "price": "2"}]}
     keys: list[str] = []
 
     def read(jpeg: bytes, key: str) -> Any:
         keys.append(key)
-        if key == "a-wrong-key":
-            raise api.screenshots.ReadError("not accepted")
+        if b"unreadable" in jpeg:
+            raise api.screenshots.ReadError("not readable")
         return found
 
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "the-sites-key")
     c = client(create_app(pg_url, "test-secret", read_picture=read))
     jpeg = {"file": ("s.jpg", b"\xff\xd8\xff rest\xff\xd9")}
-    own = {"X-Gemini-Key": "my-own-gemini-key"}
-    assert c.post("/api/screenshots", files=jpeg, headers=own).status_code == 401
+    assert c.post("/api/screenshots", files=jpeg).status_code == 401
     c.post("/api/auth/register", json={"email": new_email("sam"), "password": "long enough"})
-    assert c.post("/api/screenshots", files=jpeg).status_code == 422  # there is no shared key to fall back on
-    assert c.post("/api/screenshots", files={"file": ("s.svg", b"<svg>")}, headers=own).status_code == 422
-    assert c.post("/api/screenshots", files={"file": ("s.jpg", b"\xff\xd8\xff cut off")}, headers=own).status_code == 422
+    assert c.post("/api/screenshots", files={"file": ("s.svg", b"<svg>")}).status_code == 422
+    assert c.post("/api/screenshots", files={"file": ("s.jpg", b"\xff\xd8\xff cut off")}).status_code == 422
     assert keys == []
-    assert c.post("/api/screenshots", files=jpeg, headers=own).json() == found
-    assert keys == ["my-own-gemini-key"]
+    assert c.post("/api/screenshots", files=jpeg).json() == found
+    assert keys == ["the-sites-key"]
     assert c.get("/api/trades").json() == []  # the user confirms first
-    assert c.post("/api/screenshots", files=jpeg, headers={"X-Gemini-Key": "a-wrong-key"}).status_code == 502
+    assert c.post("/api/screenshots", files={"file": ("s.jpg", b"\xff\xd8\xff unreadable\xff\xd9")}).status_code == 502
     monkeypatch.setattr(api, "MAX_SCREENSHOT_BYTES", 3)
-    assert c.post("/api/screenshots", files=jpeg, headers=own).status_code == 413
+    assert c.post("/api/screenshots", files=jpeg).status_code == 413
 
 
-def test_the_sites_own_key_is_a_limited_fallback(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_screenshots_are_off_without_a_key(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    c = client(create_app(pg_url, "test-secret", read_picture=lambda jpeg, key: {}))
+    c.post("/api/auth/register", json={"email": new_email("tom"), "password": "long enough"})
+    assert c.get("/api/screenshots").json() == {"shared": False}
+    jpeg = {"file": ("s.jpg", b"\xff\xd8\xff rest\xff\xd9")}
+    assert c.post("/api/screenshots", files=jpeg).status_code == 503
+
+
+def test_screenshot_reads_are_limited(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
     keys: list[str] = []
     monkeypatch.setenv("GEMINI_API_KEY", "the-sites-key")
     monkeypatch.setattr(api, "MAX_READS_PER_USER", 2)
     monkeypatch.setattr(api, "MAX_READS_PER_SITE", 10**6)
     c = client(create_app(pg_url, "test-secret", read_picture=lambda jpeg, key: keys.append(key) or {}))
     jpeg = {"file": ("s.jpg", b"\xff\xd8\xff rest\xff\xd9")}
-    own = {"X-Gemini-Key": "my-own-gemini-key"}
     c.post("/api/auth/register", json={"email": new_email("yan"), "password": "long enough"})
     assert c.get("/api/screenshots").json() == {"shared": True}  # says that there is one, never what it is
     assert [c.post("/api/screenshots", files=jpeg).status_code for _ in range(3)] == [200, 200, 429]
-    assert c.post("/api/screenshots", files=jpeg, headers=own).status_code == 200  # their own key has no limit
-    assert keys == ["the-sites-key", "the-sites-key", "my-own-gemini-key"]
+    assert keys == ["the-sites-key", "the-sites-key"]
     monkeypatch.setattr(api, "MAX_READS_PER_USER", 99)
     monkeypatch.setattr(api, "MAX_READS_PER_SITE", 0)
     assert c.post("/api/screenshots", files=jpeg).status_code == 429

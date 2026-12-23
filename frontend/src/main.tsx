@@ -21,6 +21,13 @@ class Catch extends Component<{ children: ReactNode }, { failed: boolean }> {
   }
 }
 
+// People could once save their own Gemini key here. It's a secret, so don't leave it behind.
+try {
+  localStorage.removeItem("gemini-key");
+} catch {
+  // storage is blocked, so nothing was kept
+}
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <Catch>

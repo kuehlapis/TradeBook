@@ -7,7 +7,6 @@ import dusk from "./assets/dusk.jpg";
 import { BrokerInput } from "./Broker";
 import { Journal, tradeJournal } from "./Journal";
 import { FindMarket, Home, Markets, NEWS } from "./Market";
-import { forgetKey, GeminiKey, KeyPrompt } from "./GeminiKey";
 import { ScreenshotImport } from "./ScreenshotImport";
 
 const MarketDetail = lazy(() => import("./MarketDetail")); // the chart library loads only when a market is opened
@@ -25,9 +24,8 @@ const netPnl = (p: Position) => (isOpen(p) ? p.net_pnl : String(Number(p.realise
 const PAGES = { "#/": "Markets", "#/portfolio": "Portfolio", "#/journal": "Journal", "#/profile": "Profile", "#/admin": "Admin" } as const;
 type Page = keyof typeof PAGES;
 const HISTORY = "#/portfolio/history"; // a tab of the portfolio page
-const SETTINGS = "#/profile/settings"; // a tab of the profile page. It opens on the API key
+const SETTINGS = "#/profile/settings"; // a tab of the profile page. It opens on Telegram
 const PASSWORD = "#/profile/settings/password";
-const TELEGRAM = "#/profile/settings/telegram";
 const TRADE_JOURNAL = tradeJournal(""); // followed by a trade's id
 
 function useHash(): string {
@@ -64,7 +62,6 @@ export default function App() {
     api<User>("/me").then(setUser).catch(() => setUser(null));
   }, []);
   const signOut = useCallback(() => {
-    forgetKey(); // the next person on this computer must not use it
     api("/auth/logout", { method: "POST" }).then(() => setUser(null)).catch((e: Error) => window.alert(`You’re still signed in. ${e.message}`));
   }, []);
 
@@ -84,7 +81,7 @@ export default function App() {
         </header>
         {form ? (
           // key: switching between the two starts with an empty form
-          <SignIn key={form} mode={form} onSignedIn={(u) => { forgetKey(); /* it may be someone else’s */ window.location.hash = "#/"; setUser(u); }} />
+          <SignIn key={form} mode={form} onSignedIn={(u) => { window.location.hash = "#/"; setUser(u); }} />
         ) : detail ? (
           <main className="wrap">{detail}</main>
         ) : (
@@ -112,7 +109,7 @@ export default function App() {
       </main>
     );
 
-  const page: Page = hash in PAGES && (hash !== "#/admin" || user.is_admin) ? (hash as Page) : open?.stock || hash === HISTORY ? "#/portfolio" : hash.startsWith(TRADE_JOURNAL) ? "#/journal" : hash === SETTINGS || hash === PASSWORD || hash === TELEGRAM ? "#/profile" : "#/";
+  const page: Page = hash in PAGES && (hash !== "#/admin" || user.is_admin) ? (hash as Page) : open?.stock || hash === HISTORY ? "#/portfolio" : hash.startsWith(TRADE_JOURNAL) ? "#/journal" : hash.startsWith(SETTINGS) ? "#/profile" : "#/";
   const pages = (Object.keys(PAGES) as Page[]).filter((p) => p !== "#/admin" || user.is_admin);
   return (
     <>
@@ -130,7 +127,6 @@ export default function App() {
       </header>
       <main className="wrap">
         {detail}
-        {!detail && (page === "#/" || page === "#/portfolio") && <KeyPrompt key={page} userId={user.id} />}
         {!detail && page === "#/" && <Markets news={hash === NEWS} />}
         {!detail && page === "#/portfolio" && <Portfolio history={hash === HISTORY} onExpired={signOut} />}
         {page === "#/journal" && <Journal tradeId={hash.startsWith(TRADE_JOURNAL) ? decodeURIComponent(hash.slice(TRADE_JOURNAL.length)) : null} />}
@@ -293,8 +289,7 @@ function Profile({ user, hash, onUser, onSignOut }: { user: User; hash: string; 
       {settings ? (
         <>
           <nav className="subtabs" aria-label="Settings">
-            <a href={SETTINGS} aria-current={hash === SETTINGS ? "page" : undefined}>API key</a>
-            <a href={TELEGRAM} aria-current={hash === TELEGRAM ? "page" : undefined}>Telegram</a>
+            <a href={SETTINGS} aria-current={hash === PASSWORD ? undefined : "page"}>Telegram</a>
             <a href={PASSWORD} aria-current={hash === PASSWORD ? "page" : undefined}>Change password</a>
           </nav>
           {hash === PASSWORD ? (
@@ -303,12 +298,7 @@ function Profile({ user, hash, onUser, onSignOut }: { user: User; hash: string; 
               <p className="muted">This signs you out on your other devices and disconnects Telegram.</p>
               {changed ? <p role="status">Password changed.</p> : <ChangePassword onChanged={(u) => { onUser(u); setChanged(true); }} />}
             </section>
-          ) : hash === TELEGRAM ? <Telegram /> : (
-            <section className="stack">
-              <h2>Gemini API key</h2>
-              <GeminiKey />
-            </section>
-          )}
+          ) : <Telegram />}
         </>
       ) : (
         <section className="stack">

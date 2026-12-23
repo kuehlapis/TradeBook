@@ -3,7 +3,6 @@ import { api, type Position, type ReadPosition, type ReadScreenshot, type ReadTr
 import { BrokerInput } from "./Broker";
 import { findDuplicates } from "./duplicates";
 import { money, num } from "./format";
-import { KeyForm, savedKey } from "./GeminiKey";
 
 type Row = { id: number; kind: "trade" | "position"; include: boolean; timed: boolean; again: boolean; symbol: string; side: string; quantity: string; price: string; fee: string; currency: string; when: string; total: string; shown: string };
 
@@ -41,8 +40,7 @@ function toRow(t: ReadTrade, id: number): Row {
 const toPosition = (p: ReadPosition, id: number): Row => ({ id, kind: "position", include: false, timed: false, again: false, symbol: p.symbol ?? "", side: "BUY", quantity: p.quantity ?? "", price: p.average_cost ?? "", fee: "0", currency: p.currency && CURRENCIES.includes(p.currency) ? p.currency : "", when: "", total: p.total_cost ?? "", shown: "" });
 
 export function ScreenshotImport({ brokers, onSaved, onClose }: { brokers: string[]; onSaved: () => void; onClose: () => void }) {
-  const [key, setKey] = useState(savedKey);
-  const [shared, setShared] = useState<boolean>(); // does the site have a key for people without their own? undefined = still asking
+  const [shared, setShared] = useState<boolean>(); // does the site have a Gemini key? undefined = still asking
   useEffect(() => { api<{ shared: boolean }>("/screenshots").then((r) => setShared(r.shared)).catch(() => setShared(false)); }, []);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [held, setHeld] = useState<Position[]>([]);
@@ -68,7 +66,7 @@ export function ScreenshotImport({ brokers, onSaved, onClose }: { brokers: strin
       setPreview((old) => { if (old) URL.revokeObjectURL(old); return URL.createObjectURL(jpeg); });
       const body = new FormData();
       body.append("file", jpeg, "screenshot.jpg");
-      const { broker: seen, trades: found, positions, problems: hard } = await api<ReadScreenshot>("/screenshots", { method: "POST", body, headers: key ? { "X-Gemini-Key": key } : undefined });
+      const { broker: seen, trades: found, positions, problems: hard } = await api<ReadScreenshot>("/screenshots", { method: "POST", body });
       const [trades, now] = await Promise.all([api<TradeRow[]>("/trades"), api<Position[]>("/positions")]); // fetched now, so trades saved a moment ago count as already logged
       const supported = (t: { currency: string | null }) => !t.currency || CURRENCIES.includes(t.currency);
       const usable = found.filter(supported);
@@ -158,12 +156,12 @@ export function ScreenshotImport({ brokers, onSaved, onClose }: { brokers: strin
     <section>
       <div className="section-head"><h2>Add from a screenshot</h2></div>
       <div className="card shot">
-        {!key && shared === undefined ? <p className="muted" role="status">Loading…</p> : !key && !shared ? <KeyForm onSave={setKey} /> : <>
+        {shared === undefined ? <p className="muted" role="status">Loading…</p> : !shared ? <p>Screenshot upload isn’t available right now. You can log trades by hand.</p> : <>
         <label>Screenshot of your filled orders or your holdings
           <input type="file" accept="image/*" disabled={Boolean(busy)} onChange={(e) => { read(e.target.files?.[0]); e.target.value = ""; }} />
         </label>
         <p className="muted">The picture is sent to Google’s Gemini AI to be read. TradeBook doesn’t keep it, but Google may. Crop out your name and account number first.</p>
-        <p className="muted">{key ? "Using your own Gemini key." : "Using TradeBook’s Gemini key, which has a daily limit."} <a className="more" href="#/profile/settings">{key ? "Change it in Settings" : "Use your own key"}</a></p>
+        <p className="muted">There’s a daily limit on screenshots.</p>
         </>}
         <p role="status">{busy || saved}</p>
         {error && <p className="error" role="alert">{error}</p>}

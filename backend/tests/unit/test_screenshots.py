@@ -184,7 +184,7 @@ class WrongKey(Exception):
 
 @pytest.mark.parametrize(
     ("answer", "message"),
-    [(OSError(), "available"), (Busy(), "limit"), (WrongKey("API key not valid: secret-key"), "accept")],
+    [(OSError(), "available"), (Busy(), "busy"), (WrongKey("API key not valid: secret-key"), "set up")],
 )
 def test_problems_become_plain_messages_and_the_key_is_never_logged(
     answer: Exception, message: str, caplog: pytest.LogCaptureFixture

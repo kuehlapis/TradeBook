@@ -69,11 +69,11 @@ Database migrations run automatically when the app starts.
 | `PT_DATABASE_URL` / `PT_DB_PASSWORD` | Yes | The Postgres database |
 | `PT_HTTPS_ONLY` | Yes | `1` on the live site, so the cookie is sent only over HTTPS |
 | `PT_REDIS_URL` | No | Shares cached prices, charts and news between restarts. Without it, the app caches in its own memory |
-| `GEMINI_API_KEY` | No | Reads screenshots for people who haven't entered their own key, up to a daily limit. Use a paid-plan key: on the free plan Google's staff may read what is sent |
+| `GEMINI_API_KEY` | No | Reads screenshots, up to a daily limit. Without it, screenshot upload is off. Use a paid-plan key: on the free plan Google's staff may read what is sent |
 | `LOGO_API_KEY` | No | Company logos. Use Logo.dev's publishable key (`pk_...`), because browsers can see it |
 | `TELEGRAM_KEY` | No | Turns on the Telegram bot. Use a different bot on your computer from the one on the live site |
 
-People can also use their own Gemini key. It stays in their browser, is passed on with each upload, and is never saved or logged by the server. The prompt and the models are in `backend/src/portfolio_tracker/prompt.yml`.
+The prompt and the models for reading screenshots are in `backend/src/portfolio_tracker/prompt.yml`.
 
 ## Develop
 

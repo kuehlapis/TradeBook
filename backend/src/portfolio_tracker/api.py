@@ -123,7 +123,7 @@ OPENING = "Opening position"  # the note on a holding added without its trades
 MAX_SIGNUPS = 30  # attempts an hour for the whole site: addresses are easy to fake, a total is not
 SIGNUP_SECONDS = 60 * 60
 
-# Reads with the site's own Gemini key cost its owner money, and anyone can sign up. A user's own key has no limit.
+# Reads with the site's own Gemini key cost its owner money, and anyone can sign up.
 MAX_READS_PER_USER = 5  # a day
 MAX_READS_PER_SITE = 20  # a day
 MAX_SCREENSHOT_BYTES = 3_500_000
@@ -147,7 +147,7 @@ def create_app(
         raise RuntimeError("PT_DATABASE_URL is not set")
     if not session_secret or session_secret == "change-me":  # the .env.example value: anyone could forge logins
         raise RuntimeError("PT_SESSION_SECRET must be set to a random value")
-    site_key = os.environ.get("GEMINI_API_KEY")  # optional: used for anyone who hasn't entered their own
+    site_key = os.environ.get("GEMINI_API_KEY")  # optional: reads screenshots
     logo_key = os.environ.get("LOGO_API_KEY") or None  # optional: company logos from Logo.dev
     if logo_key and not logo_key.startswith("pk_"):  # browsers are given this key, so a secret one must never get through
         logger.error("LOGO_API_KEY is not a publishable key (pk_...), so logos are off")
@@ -458,15 +458,10 @@ def create_app(
         return {"shared": bool(site_key)}
 
     @app.post("/api/screenshots")
-    def read_screenshot(
-        file: UploadFile,
-        user_id: User,
-        own_key: Annotated[str | None, Header(alias="X-Gemini-Key", min_length=10, max_length=200, pattern=r"^[\w.\-]+$")] = None,
-    ) -> dict[str, Any]:
+    def read_screenshot(file: UploadFile, user_id: User) -> dict[str, Any]:
         """Returns the trades and positions found. It does not save them: the user checks them first."""
-        key = own_key or site_key
-        if not key:
-            raise HTTPException(422, "Add your Gemini key first")
+        if not site_key:
+            raise HTTPException(503, "Screenshot upload isn't available. You can log trades by hand.")
         jpeg = file.file.read(MAX_SCREENSHOT_BYTES + 1)
         if len(jpeg) > MAX_SCREENSHOT_BYTES:
             raise HTTPException(413, "That image is too large")
@@ -474,16 +469,13 @@ def create_app(
         # other files renamed .jpg and pictures cut off on the way.
         if not (jpeg.startswith(b"\xff\xd8\xff") and jpeg.endswith(b"\xff\xd9")):
             raise HTTPException(422, "That file isn't a complete JPEG image")
-        if not own_key:
-            with engine.connect() as conn, conn.begin() as counting:
-                mine, everyone = db.count_screenshot_read(conn, user_id)
-                if mine > MAX_READS_PER_USER or everyone > MAX_READS_PER_SITE:
-                    counting.rollback()
-                    raise HTTPException(
-                        429, "TradeBook's key has reached today's limit. Use your own key, or try again tomorrow."
-                    )
+        with engine.connect() as conn, conn.begin() as counting:
+            mine, everyone = db.count_screenshot_read(conn, user_id)
+            if mine > MAX_READS_PER_USER or everyone > MAX_READS_PER_SITE:
+                counting.rollback()
+                raise HTTPException(429, "Today's limit for reading screenshots has been reached. Please try again tomorrow.")
         try:
-            return read_picture(jpeg, key)
+            return read_picture(jpeg, site_key)
         except screenshots.ReadError as e:
             raise HTTPException(502, str(e)) from e
 

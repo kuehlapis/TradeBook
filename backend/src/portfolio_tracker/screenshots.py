@@ -284,14 +284,14 @@ def _ask(client: Any, model: str, history: list[Any], seconds: float) -> Any:
         status = getattr(e, "status_code", None)
         logger.warning("%s failed: %s %s", model, type(e).__name__, status)  # not the message: it could repeat the key
         if status in (401, 403) or (status == 400 and "api key" in str(e).lower()):
-            raise KeyRefused("Google didn't accept that Gemini key. Check it, or create a new one.") from e
+            raise KeyRefused("Screenshot upload isn't set up correctly on our side. You can log trades by hand.") from e
         if status == 429:
-            raise ReadError("Your Gemini key has reached its limit. Wait a minute, or check your plan with Google.") from e
+            raise ReadError("The screenshot reader is busy. Wait a minute, then try again.") from e
         raise ReadError("The screenshot reader isn't available right now. Please try again later.") from e
 
 
 def read_screenshot(jpeg: bytes, key: str, client: Any = None) -> dict[str, Any]:
-    # The key is used for this one request, never saved or logged. One attempt each: the fallback is the retry.
+    # One attempt each: the fallback is the retry.
     once = types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1))
     client = client or genai.Client(api_key=key, http_options=once)
     failed = ReadError()
