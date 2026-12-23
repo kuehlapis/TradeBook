@@ -38,8 +38,8 @@ option { background: var(--color-paper-2); }
 input:hover, select:hover, textarea:hover { border-color: var(--color-muted); }
 
 /* Surfaces: one frosted glass. Over the bright hero photograph it also dims what is behind it, to keep text readable. */
-.card, .bar:not(.over), .summary, .trade-form, .scroll, .state, .secret { background: var(--glass); box-shadow: var(--glass-hi); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); }
-.card, .summary, .trade-form, .scroll, .state, .secret { border-radius: var(--radius-card); color: var(--color-ink); }
+.card, .bar:not(.over), .summary, .scroll, .state, .secret { background: var(--glass); box-shadow: var(--glass-hi); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); }
+.card, .summary, .scroll, .state, .secret { border-radius: var(--radius-card); color: var(--color-ink); }
 .card { padding: var(--space-lg); }
 .hero .card { --glass-blur: blur(28px) brightness(0.36); background: linear-gradient(var(--glass), var(--glass)), var(--haze); box-shadow: var(--glass-hi), var(--shadow-card); }
 
@@ -99,14 +99,20 @@ textarea { padding-block: 12px; line-height: 1.5; resize: vertical; }
 .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 220px)); gap: var(--space-md); margin-top: var(--space-lg); }
 
 /* Trade form */
-.trade-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-md); padding: var(--space-lg); }
+.trade-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-md); }
+/* Floats over the page. Solid, because the page behind is already blurred. */
+dialog { width: min(760px, 100vw - 2 * var(--space-md)); max-width: none; max-height: calc(100dvh - 2 * var(--space-lg)); padding: var(--space-lg); overflow-y: auto; overscroll-behavior: contain; border: 0; border-radius: var(--radius-card); background: var(--color-paper-2); box-shadow: var(--glass-hi), var(--shadow-card); color: var(--color-ink); }
+dialog:has(.review) { width: min(1100px, 100vw - 2 * var(--space-md)); }
+dialog > .section-head { position: sticky; z-index: 7; top: calc(-1 * var(--space-lg)); align-items: center; margin-block: calc(-1 * var(--space-sm)) var(--space-sm); padding-block: var(--space-sm); background: var(--color-paper-2); }
+dialog::backdrop { background: oklch(15% 0.03 310 / 0.5); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+html:has(dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
 /* Screenshot import: the picture stays beside the rows, so each figure can be checked against it */
 .shot, .shot form { display: grid; gap: var(--space-md); justify-items: start; }
 .shot form { width: 100%; }
 .shot p { margin: 0; }
 .shot input[type="file"] { padding: var(--space-sm) 12px; }
 .review { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--space-lg); width: 100%; align-items: start; }
-.review img { position: sticky; top: var(--space-md); width: 100%; max-height: 85vh; object-fit: contain; object-position: top; border-radius: var(--radius-inner); }
+.review img { position: sticky; top: 56px; width: 100%; max-height: 85vh; object-fit: contain; object-position: top; border-radius: var(--radius-inner); }
 .review h3 { margin: 0 0 var(--space-sm); font-size: var(--text-md); }
 .review div + div > h3 { margin-top: var(--space-lg); }
 .review ul { margin: 0; padding: 0; list-style: none; }
@@ -287,6 +293,8 @@ th a { color: inherit; text-decoration-color: var(--color-accent); text-underlin
 .news li > div { display: grid; align-content: space-between; gap: var(--space-sm); min-width: 0; }
 .news img { flex: none; width: 96px; height: 72px; object-fit: cover; border-radius: var(--radius-inner); }
 .news img[hidden] { display: none; }
+.news-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-md); margin-top: var(--space-md); }
+.news-foot p.note { flex: 1 1 320px; margin: 0; }
 .news a { color: var(--color-ink); font-weight: 500; line-height: 1.4; text-decoration: none; overflow-wrap: anywhere; }
 .news a:hover { text-decoration: underline var(--color-accent); text-underline-offset: 4px; }
 .news li:nth-child(-n + 3) { border-top: 0; padding-top: 0; }
@@ -340,7 +348,7 @@ p.note { margin-top: var(--space-md); }
   .filter > .find { order: 1; flex-basis: 100%; }
   .toolbar > :last-child { margin-left: 0; }
   button.range { padding: 0 var(--space-sm); }
-  .card, .scroll, .trade-form { padding-inline: var(--space-md); }
+  .card, .scroll, dialog { padding-inline: var(--space-md); }
   .card.terminal { padding-inline: 0; }
   .entry { grid-template-columns: minmax(0, 1fr); }
   .review { grid-template-columns: minmax(0, 1fr); }
@@ -353,7 +361,7 @@ p.note { margin-top: var(--space-md); }
 }
 /* No backdrop blur in this browser: use a solid colour so text stays readable. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .card, .hero .card, .bar:not(.over), .summary, .trade-form, .scroll, .state, .secret { background: var(--color-paper-2); }
+  .card, .hero .card, .bar:not(.over), .summary, .scroll, .state, .secret { background: var(--color-paper-2); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition-duration: 0s; } }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -380,7 +388,6 @@ td > .link + .link { margin-left: var(--space-md); color: var(--color-loss); }
 .posts strong { color: var(--color-ink); }
 .posts .said { max-width: 70ch; margin-block: var(--space-xs); white-space: pre-line; overflow-wrap: anywhere; }
 .posts .more, .elsewhere .more { margin-left: var(--space-sm); }
-.trade-form { position: relative; z-index: 6; } /* its matches float over the sections below */
 .trade-form .find { min-width: 0; }
 .trade-form .find .options { right: auto; width: 340px; max-width: calc(100vw - 2 * var(--space-lg)); }
 .notice { margin: 0; }

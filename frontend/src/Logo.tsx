@@ -1,16 +1,19 @@
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { api } from "./api";
 
-let asked: Promise<string | null> | undefined; // once per visit, however many logos are on the page
-
-function useLogoKey() {
-  const [key, setKey] = useState<string | null>(null);
-  useEffect(() => {
-    asked ??= api<{ logo_key: string | null }>("/config").then((c) => c.logo_key).catch(() => null);
-    asked.then(setKey);
-  }, []);
-  return key;
+// Asked for once per visit, however many logos are on the page.
+let logoKey: string | null = null;
+let asked = false;
+const waiting = new Set<() => void>();
+function onKey(notify: () => void) {
+  waiting.add(notify);
+  if (!asked) {
+    asked = true;
+    api<{ logo_key: string | null }>("/config").then((c) => { logoKey = c.logo_key; waiting.forEach((tell) => tell()); }).catch(() => {});
+  }
+  return () => { waiting.delete(notify); };
 }
+const useLogoKey = () => useSyncExternalStore(onKey, () => logoKey);
 
 // Decorative: the name is always beside it. The first letter shows until the logo loads, or if there is none.
 export function Logo({ symbol, name }: { symbol: string; name: string }) {

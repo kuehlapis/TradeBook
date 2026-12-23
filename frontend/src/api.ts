@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 // Money arrives as strings (exact Decimals from the API). Convert to Number only for display.
 export type Position = {
   account: string; symbol: string; currency: string; quantity: string;
@@ -54,22 +54,60 @@ export class ApiError extends Error {
   }
 }
 
-// Runs load every ms while the tab is in view, and at once when the person comes back to it.
-export function useEvery(load: () => unknown, ms: number) {
-  useEffect(() => {
-    const tick = () => { if (!document.hidden) load(); };
-    const id = setInterval(tick, ms);
-    document.addEventListener("visibilitychange", tick);
-    return () => { clearInterval(id); document.removeEventListener("visibilitychange", tick); };
-  }, [load, ms]);
+class Loader<T> {
+  private state: { data: T | null; error: string } = { data: null, error: "" };
+  private notify = () => {};
+  private asked = 0;
+  private shown = 0; // the newest request already answered, so a slower, older answer can't replace it
+  constructor(public load: () => Promise<T>) {}
+
+  get = () => this.state;
+  reload = () => {
+    if (this.state.error) this.set({ ...this.state, error: "" });
+    return this.ask(true);
+  };
+  start(notify: () => void, every: number, loud: boolean) {
+    this.notify = notify;
+    this.reload();
+    const tick = () => { if (!document.hidden) this.ask(loud); };
+    const id = every ? setInterval(tick, every) : undefined;
+    if (every) document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
+      this.notify = () => {};
+      this.shown = this.asked; // answers still on their way are no longer wanted
+    };
+  }
+  private set(state: { data: T | null; error: string }) {
+    this.state = state;
+    this.notify();
+  }
+  private async ask(loud: boolean) {
+    const mine = ++this.asked;
+    const answer = await this.load().then((data) => ({ data, error: "" }), (e: Error) => (loud ? { data: this.state.data, error: e.message } : null));
+    if (!answer || mine <= this.shown) return;
+    this.shown = mine;
+    this.set(answer);
+  }
+}
+
+// Loads when the component appears and when `key` changes (null: not at all), keeping the old data meanwhile.
+// every: again after so many ms while the tab is in view, and when the person comes back to it. If that fails it keeps what it has, and only says so if `loud`.
+export function useLoad<T>(key: string | null, load: () => Promise<T>, every = 0, loud = false) {
+  const [loader] = useState(() => new Loader(load));
+  loader.load = load;
+  const subscribe = useCallback((notify: () => void) => (key === null ? () => {} : loader.start(notify, every, loud)), [loader, key, every, loud]);
+  return { ...useSyncExternalStore(subscribe, loader.get), reload: loader.reload };
 }
 
 // Prices pushed by the server as they change. Reconnects by itself if the connection drops.
-export function useLive(symbols: string[]): Record<string, number> {
-  const [live, setLive] = useState<Record<string, number>>({});
+export function useLive(symbols: string[], onPrice?: () => void): Record<string, number> {
+  const [live] = useState(() => ({ prices: {} as Record<string, number>, onPrice }));
+  live.onPrice = onPrice;
   const key = [...new Set(symbols)].sort().slice(0, 60).join(",");
-  useEffect(() => {
-    if (!key) return;
+  const subscribe = useCallback((notify: () => void) => {
+    if (!key) return () => {};
     let socket: WebSocket;
     let retry = 0;
     let stopped = false;
@@ -77,14 +115,17 @@ export function useLive(symbols: string[]): Record<string, number> {
       socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/live?symbols=${encodeURIComponent(key)}`);
       socket.onmessage = (e) => {
         const { symbol, price } = JSON.parse(e.data) as { symbol: string; price: number };
-        setLive((old) => (old[symbol] === price ? old : { ...old, [symbol]: price }));
+        if (stopped || live.prices[symbol] === price) return;
+        live.prices = { ...live.prices, [symbol]: price };
+        notify();
+        live.onPrice?.();
       };
       socket.onclose = () => { if (!stopped) retry = window.setTimeout(open, 5000); };
     };
     open();
     return () => { stopped = true; clearTimeout(retry); socket.close(); };
-  }, [key]);
-  return live;
+  }, [live, key]);
+  return useSyncExternalStore(subscribe, () => live.prices);
 }
 
 // The index with its latest close replaced by the live price, so the row, colour and day change all follow it.

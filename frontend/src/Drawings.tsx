@@ -1,5 +1,5 @@
 import type { IChartApi, ISeriesApi, ISeriesPrimitive, Logical, SeriesType, Time } from "lightweight-charts";
-import { useEffect, useRef, useState, type MouseEvent, type PointerEvent as Press } from "react";
+import { useCallback, useRef, useState, type MouseEvent, type PointerEvent as Press } from "react";
 import type { Candle } from "./api";
 import { level } from "./Market";
 
@@ -103,7 +103,7 @@ export function Drawings({ chart, series, candles, symbol, colour }: { chart: IC
   };
 
   // Drawn by the chart itself, so it moves and zooms with the candles.
-  useEffect(() => {
+  const attach = useCallback(() => {
     const layer: ISeriesPrimitive<Time> = {
       attached: ({ requestUpdate }) => { redraw.current = requestUpdate; },
       paneViews: () => [{
@@ -142,18 +142,22 @@ export function Drawings({ chart, series, candles, symbol, colour }: { chart: IC
     // The chart is already removed by now and takes the layer with it. Detaching would make it redraw, which fails.
     return () => { layer.paneViews = () => []; redraw.current = () => {}; };
   }, [chart, series, colour]);
-  useEffect(() => redraw.current(), [shapes, candles]);
+
+  function put(next: Shape[]) {
+    setShapes(next);
+    save(key, next);
+    now.current = { times, shapes: next }; // at once: the chart may draw before React does
+    redraw.current();
+  }
 
   function change(next: Shape[]) {
     setPast((p) => [...p, shapes]);
-    setShapes(next);
-    save(key, next);
+    put(next);
   }
   function undo() {
     const before = past[past.length - 1];
     setPast(past.slice(0, -1));
-    setShapes(before);
-    save(key, before);
+    put(before);
   }
 
   const at = (e: { clientX: number; clientY: number }, box: DOMRect): XY => ({
@@ -212,7 +216,7 @@ export function Drawings({ chart, series, candles, symbol, colour }: { chart: IC
 
   return (
     <>
-      <div className="tools" role="toolbar" aria-label="Drawing tools">
+      <div className="tools" ref={attach} role="toolbar" aria-label="Drawing tools">
         {(Object.keys(TOOLS) as Tool[]).map((t) => (
           <button key={t} type="button" title={TOOLS[t][0]} aria-label={TOOLS[t][0]} aria-pressed={t === tool} onClick={() => setTool(t)}>
             <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d={TOOLS[t][1]} /></svg>

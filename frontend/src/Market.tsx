@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import { Logo } from "./Logo";
-import { api, useEvery, useLive, withLive, type Index, type Market as MarketData, type NewsFeed, type Story, type Watchlist } from "./api";
+import { api, useLive, useLoad, withLive, type Index, type Market as MarketData, type NewsFeed, type Story, type Watchlist } from "./api";
 // Photo: "Pink mountain sunset" by Simon Berger, CC0 (no credit required).
 // https://commons.wikimedia.org/wiki/File:Altmünster_-_Pink_mountain_sunset.jpg
 import dusk from "./assets/dusk.jpg";
 import { EarningsSoon } from "./Earnings";
 import { fmt, signed, tone } from "./format";
-import { Menu } from "./Menu";
+import { Menu, onPressAway } from "./Menu";
 
 
 const RANGES = { "1M": 1, "3M": 3, "1Y": 12 } as const;
@@ -42,15 +42,7 @@ const noPrices = <p>Market prices aren’t available right now. Please check bac
 
 // The public home page: the photograph, the intro and the market beside it.
 export function Home({ intro }: { intro: React.ReactNode }) {
-  const [data, setData] = useState<MarketData | null>(null);
-  const [error, setError] = useState("");
-
-  const load = useCallback(() => {
-    setError("");
-    api<MarketData>("/market").then(setData).catch((e: Error) => setError(e.message));
-  }, []);
-  useEffect(load, [load]);
-  useEvery(useCallback(() => api<MarketData>("/market").then(setData).catch(() => {}), []), PRICES_MS); // keeps what it has if one try fails
+  const { data, error, reload: load } = useLoad("market", () => api<MarketData>("/market"), PRICES_MS);
   const live = useLive(data?.indices.map((i) => i.symbol) ?? []);
 
   return (
@@ -92,19 +84,9 @@ export function Markets({ news }: { news: boolean }) {
 
 // The page people land on after signing in: the stocks they hold or starred. Until there are any, the largest US ones to pick from.
 function WatchlistTab() {
-  const [data, setData] = useState<MarketData | null>(null);
-  const [feed, setFeed] = useState<Watchlist | null>(null);
-  const [error, setError] = useState("");
+  const { data: both, error, reload: load } = useLoad("watchlist", () => Promise.all([api<MarketData>("/market"), api<Watchlist>("/watchlist")]), PRICES_MS);
+  const [data, feed] = both ?? [];
   const [starError, setStarError] = useState("");
-
-  const load = useCallback(() => {
-    setError("");
-    Promise.all([api<MarketData>("/market"), api<Watchlist>("/watchlist")])
-      .then(([market, own]) => { setFeed(own); setData(market); })
-      .catch((e: Error) => setError(e.message));
-  }, []);
-  useEffect(load, [load]);
-  useEvery(useCallback(() => Promise.all([api<MarketData>("/market"), api<Watchlist>("/watchlist")]).then(([market, own]) => { setFeed(own); setData(market); }).catch(() => {}), []), PRICES_MS);
   const live = useLive([...(data?.indices ?? []), ...(feed?.indices ?? [])].map((i) => i.symbol));
 
   if (error) return <Failed error={error} retry={load} />;
@@ -160,28 +142,15 @@ function WatchlistTab() {
 const STORIES = 18; // shown at first, and added by each "Show more"
 
 function NewsTab() {
-  const [feed, setFeed] = useState<NewsFeed | null>(null);
+  const { data: feed, error, reload: load } = useLoad("news", () => api<NewsFeed>("/news"), NEWS_MS);
   const [filtering, setFiltering] = useState(false);
   const [general, setGeneral] = useState(false);
   const [hidden, setHidden] = useState<string[]>([]); // on the watchlist, but unticked here
   const [shown, setShown] = useState(STORIES);
-  const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [changeError, setChangeError] = useState("");
   const filterButton = useRef<HTMLButtonElement>(null);
-  const filterBox = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const away = (e: PointerEvent) => { if (!filterBox.current?.contains(e.target as Node)) setFiltering(false); };
-    document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
-  }, []);
-
-  const load = useCallback(() => {
-    setError("");
-    return api<NewsFeed>("/news").then(setFeed).catch((e: Error) => setError(e.message));
-  }, []);
-  useEffect(() => { load(); }, [load]);
-  useEvery(useCallback(() => api<NewsFeed>("/news").then(setFeed).catch(() => {}), []), NEWS_MS);
+  const filterBox = useCallback((box: HTMLDivElement) => onPressAway(box, () => setFiltering(false)), []);
 
   async function change(method: "PUT" | "DELETE", symbol: string) {
     setChangeError("");
@@ -213,7 +182,10 @@ function NewsTab() {
   return (
     <>
       {own.length === 0 && <p className="muted">Your watchlist is empty, so this is general market news. Press Filter to add stocks to follow.</p>}
-      <News news={stories.slice(0, shown)} title={title} tags={own} empty={ticked.length === 0 && !everything ? "Tick at least one stock in the filter to see its news." : undefined} action={<>
+      <News news={stories.slice(0, shown)} title={title} tags={own} empty={ticked.length === 0 && !everything ? "Tick at least one stock in the filter to see its news." : undefined} more={<>
+        {shown > STORIES && stories.length > STORIES && <button type="button" className="secondary" onClick={() => setShown(STORIES)}>Show less</button>}
+        {stories.length > shown && <button type="button" className="secondary" onClick={() => setShown(shown + STORIES)}>Show more</button>}
+      </>} action={<>
         <div className="menu" ref={filterBox} onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) { setFiltering(false); filterButton.current?.focus(); } }} onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setFiltering(false); }}>
           <button type="button" className="secondary" ref={filterButton} aria-expanded={filtering} aria-controls="news-filter" onClick={() => setFiltering(!filtering)}>Filter</button>
           {filtering && (
@@ -235,7 +207,6 @@ function NewsTab() {
       </>}>
         {changeError && <p className="error" role="alert">Couldn’t change your watchlist: {changeError}</p>}
       </News>
-      {stories.length > shown && <button className="secondary" onClick={() => setShown(shown + STORIES)}>Show more</button>}
     </>
   );
 }
@@ -296,37 +267,42 @@ export function FindMarket({ added = [], onAdd, field }: { added?: string[]; onA
   const id = useId();
   const [typed, setTyped] = useState("");
   const [text, setText] = field ? [field.value, field.onChange] : [typed, setTyped];
-  const settled = useRef(field?.value); // what was just picked, or there from the start, needs no search
   const [found, setFound] = useState<Match[] | null>(null); // null = closed
   const [active, setActive] = useState(0);
   const [status, setStatus] = useState("");
-  const query = text.trim();
+  const wait = useRef(0);
+  const latest = useRef(0); // so a slow early answer can't replace a later one
 
-  useEffect(() => {
+  function stop() {
+    clearTimeout(wait.current);
+    latest.current++;
     setFound(null);
     setStatus("");
-    if (query.length < 2 || query === settled.current) return;
-    let current = true; // false once more is typed, so a slow early answer can't replace a later one
-    const wait = setTimeout(() => {
+  }
+  function search(typed: string) {
+    setText(typed);
+    stop();
+    const query = typed.trim();
+    if (query.length < 2) return;
+    const mine = latest.current;
+    wait.current = window.setTimeout(() => {
       setStatus("Searching…");
       api<Match[]>(`/search?q=${encodeURIComponent(query)}`)
         .then((rows) => {
-          if (!current) return;
+          if (mine !== latest.current) return;
           setFound(rows);
           const exact = rows.findIndex((r) => r.symbol === query.toUpperCase());
           setActive(Math.max(0, exact >= 0 ? exact : rows.findIndex((r) => !added.includes(r.symbol))));
           setStatus(rows.length ? "" : "Nothing found. Try a shorter name or the Yahoo symbol, such as TSLA or ^STI.");
         })
-        .catch((e: Error) => { if (current) setStatus(e.message); });
+        .catch((e: Error) => { if (mine === latest.current) setStatus(e.message); });
     }, 250);
-    return () => { current = false; clearTimeout(wait); };
-  }, [query]); // not `added`: a change there must not reopen the list
+  }
 
   function pick(match: Match | undefined) {
     if (!match || added.includes(match.symbol)) return;
-    if (field) settled.current = match.symbol;
-    else setText("");
-    setFound(null);
+    if (!field) setText("");
+    stop();
     onAdd(match.symbol);
   }
   function onKeyDown(e: React.KeyboardEvent) {
@@ -339,11 +315,11 @@ export function FindMarket({ added = [], onAdd, field }: { added?: string[]; onA
     e.preventDefault();
   }
   const open = Boolean(found?.length);
-  const combobox = { role: "combobox", "aria-expanded": open, "aria-controls": id, "aria-autocomplete": "list", "aria-activedescendant": open ? `${id}-${active}` : undefined, autoComplete: "off", maxLength: 40, value: text, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value), onKeyDown } as const;
+  const combobox = { role: "combobox", "aria-expanded": open, "aria-controls": id, "aria-autocomplete": "list", "aria-activedescendant": open ? `${id}-${active}` : undefined, autoComplete: "off", maxLength: 40, value: text, onChange: (e: React.ChangeEvent<HTMLInputElement>) => search(e.target.value), onKeyDown } as const;
   return (
     <div className="find" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) { setFound(null); setStatus(""); } }}>
       {field
-        ? <label>Symbol<input {...combobox} required autoFocus pattern="[A-Za-z0-9.\-\^=]{1,20}" title="Pick a match, or type the Yahoo symbol, such as AAPL or D05.SI" placeholder="Apple or AAPL" /></label>
+        ? <label>Symbol<input {...combobox} required data-autofocus pattern="[A-Za-z0-9.\-\^=]{1,20}" title="Pick a match, or type the Yahoo symbol, such as AAPL or D05.SI" placeholder="Apple or AAPL" /></label>
         : <input {...combobox} type="search" aria-label="Add a stock or market" placeholder="Search to add a stock or market" />}
       <p className="options" role="status">{status}</p>
       {found && found.length > 0 && (
@@ -392,8 +368,8 @@ function Indices({ indices }: { indices: Index[] }) {
   );
 }
 
-// tags: symbols to name beside the stories about them.
-function News({ news, title = "Latest news", tags = [], empty = "No headlines right now. Please check back in a few minutes.", action, children }: { news: Story[]; title?: string; tags?: string[]; empty?: string; action?: React.ReactNode; children?: React.ReactNode }) {
+// tags: symbols to name beside the stories about them. more: buttons for the bottom right.
+function News({ news, title = "Latest news", tags = [], empty = "No headlines right now. Please check back in a few minutes.", action, more, children }: { news: Story[]; title?: string; tags?: string[]; empty?: string; action?: React.ReactNode; more?: React.ReactNode; children?: React.ReactNode }) {
   return (
     <section>
       <div className={action ? "filter" : "section-head"}><h2>{title}</h2>{action}</div>
@@ -415,7 +391,10 @@ function News({ news, title = "Latest news", tags = [], empty = "No headlines ri
           ))}
         </ul>
       )}
-      <p className="muted note">Daily closing prices and headlines from Yahoo Finance. They may be delayed, and nothing here is financial advice.</p>
+      <div className="news-foot">
+        <p className="muted note">Daily closing prices and headlines from Yahoo Finance. They may be delayed, and nothing here is financial advice.</p>
+        {more}
+      </div>
       </div>
     </section>
   );
@@ -425,13 +404,12 @@ const HEIGHT = 220;
 const PAD = { top: 12, right: 12, bottom: 28, left: 60 };
 
 function Chart({ index, range }: { index: Index; range: Range }) {
-  const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [hover, setHover] = useState<number | null>(null);
 
-  useEffect(() => {
+  const box = useCallback((el: HTMLDivElement) => {
     const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
-    observer.observe(box.current!);
+    observer.observe(el);
     return () => observer.disconnect();
   }, []);
 

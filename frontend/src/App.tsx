@@ -1,13 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { Logo, LogoCredit } from "./Logo";
 import { Telegram } from "./Telegram";
-import { api, useEvery, useLive, ApiError, type Dividend, type Entry, type Position, type TradeRow, type User } from "./api";
+import { api, useLive, useLoad, ApiError, type Dividend, type Entry, type Position, type TradeRow, type User } from "./api";
 import { money, num, signed, tone } from "./format";
 import dusk from "./assets/dusk.jpg";
-import { BrokerInput } from "./Broker";
 import { Journal, tradeJournal } from "./Journal";
-import { FindMarket, Home, Markets, NEWS } from "./Market";
-import { ScreenshotImport } from "./ScreenshotImport";
+import { Home, Markets, NEWS } from "./Market";
+import { canRead, ScreenshotImport } from "./ScreenshotImport";
+import { TradeForm } from "./TradeForm";
 
 const MarketDetail = lazy(() => import("./MarketDetail")); // the chart library loads only when a market is opened
 
@@ -28,15 +28,9 @@ const SETTINGS = "#/profile/settings"; // a tab of the profile page. It opens on
 const PASSWORD = "#/profile/settings/password";
 const TRADE_JOURNAL = tradeJournal(""); // followed by a trade's id
 
-function useHash(): string {
-  const read = () => window.location.hash;
-  const [page, setPage] = useState(read);
-  useEffect(() => {
-    const onChange = () => setPage(read());
-    window.addEventListener("hashchange", onChange);
-    return () => window.removeEventListener("hashchange", onChange);
-  }, []);
-  return page;
+function onHash(notify: () => void) {
+  window.addEventListener("hashchange", notify);
+  return () => window.removeEventListener("hashchange", notify);
 }
 
 // "#/market/%5EGSPC" is one market's own page, "#/stock/AAPL" one of your stocks.
@@ -50,17 +44,16 @@ function detailIn(hash: string): { symbol: string; stock: boolean } | null {
 }
 
 export default function App() {
-  const [user, setUser] = useState<User | null | undefined>(undefined); // undefined = still checking
-  const hash = useHash();
+  const me = useLoad("me", () => api<User>("/me"));
+  const [changed, setUser] = useState<User | null | undefined>(undefined); // by signing in or out since then
+  const user = changed !== undefined ? changed : (me.data ?? (me.error ? null : undefined)); // undefined = still checking
+  const hash = useSyncExternalStore(onHash, () => window.location.hash);
 
   const open = detailIn(hash);
   const detail = open && (user || !open.stock) && (
     <Suspense fallback={<p className="muted" role="status">Loading…</p>}><MarketDetail key={hash} {...open} signedIn={!!user} /></Suspense>
   );
 
-  useEffect(() => {
-    api<User>("/me").then(setUser).catch(() => setUser(null));
-  }, []);
   const signOut = useCallback(() => {
     api("/auth/logout", { method: "POST" }).then(() => setUser(null)).catch((e: Error) => window.alert(`You’re still signed in. ${e.message}`));
   }, []);
@@ -312,33 +305,28 @@ function Profile({ user, hash, onUser, onSignOut }: { user: User; hash: string; 
 }
 
 function Portfolio({ history, onExpired }: { history: boolean; onExpired: () => void }) {
-  const [data, setData] = useState<{ positions: Position[]; dividends: Dividend[]; trades: TradeRow[]; at: Date } | null>(null);
-  const [error, setError] = useState("");
-  const [logging, setLogging] = useState<"form" | "screenshot" | null>(null);
+  const [logging, setLogging] = useState(false);
+  const [upload, setUpload] = useState<Promise<boolean> | null>(null); // set while the screenshot upload is open
   const [notice, setNotice] = useState("");
-  useEffect(() => { if (logging) setNotice(""); }, [logging]);
+  const log = () => { setLogging(true); setNotice(""); };
 
-  const refresh = useCallback(async () => {
+  // Every 30 seconds also catches trades added in another tab.
+  const { data, error, reload: refresh } = useLoad("portfolio", async () => {
     try {
       const [positions, dividends, trades] = await Promise.all([api<Position[]>("/positions"), api<Dividend[]>("/dividends"), api<TradeRow[]>("/trades")]);
-      setData({ positions, dividends, trades, at: new Date() });
-      setError("");
+      return { positions, dividends, trades, at: new Date() };
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) onExpired();
-      else setError((e as Error).message);
+      throw e;
     }
-  }, [onExpired]);
-
-  useEffect(() => { refresh(); }, [refresh]);
-  useEvery(refresh, REFRESH_MS); // also catches trades added in another tab
+  }, REFRESH_MS, true);
   // Live prices land in the server's cache, so a fresh /positions recomputes values; at most every 10 seconds.
-  const live = useLive(data?.positions.filter(isOpen).map((p) => p.symbol) ?? []);
   const lastLive = useRef(0);
-  useEffect(() => {
-    if (Object.keys(live).length === 0 || Date.now() - lastLive.current < LIVE_MS) return;
+  useLive(data?.positions.filter(isOpen).map((p) => p.symbol) ?? [], () => {
+    if (Date.now() - lastLive.current < LIVE_MS) return;
     lastLive.current = Date.now();
     refresh();
-  }, [live, refresh]);
+  });
 
   const [broker, setBroker] = useState<string | null>(null); // null: all of them
   const brokers = [...new Set(data?.trades.map((t) => t.account))]; // the one used last comes first
@@ -355,16 +343,14 @@ function Portfolio({ history, onExpired }: { history: boolean; onExpired: () => 
     <>
       <div className="title">
         <h1>Portfolio</h1>
-        {!logging && (
-          <div className="join">
-            <button className="secondary" onClick={() => setLogging("screenshot")}>Upload screenshot</button>
-            <button onClick={() => setLogging("form")}>Log trade</button>
-          </div>
-        )}
+        <div className="join">
+          <button className="secondary" onClick={() => { setUpload(canRead()); setNotice(""); }}>Upload screenshot</button>
+          <button onClick={log}>Log trade</button>
+        </div>
       </div>
-      {logging === "form" && <TradeForm positions={data?.positions ?? []} brokers={brokers} onSaved={(message) => { setLogging(null); setNotice(message); refresh(); }} onClose={() => setLogging(null)} />}
-      {!logging && <p className="notice" role="status">{notice}</p>}
-      {logging === "screenshot" && <ScreenshotImport brokers={brokers} onSaved={refresh} onClose={() => setLogging(null)} />}
+      {logging && <TradeForm positions={data?.positions ?? []} brokers={brokers} onSaved={(message) => { setLogging(false); setNotice(message); refresh(); }} onClose={() => setLogging(false)} />}
+      <p className="notice" role="status">{notice}</p>
+      {upload && <ScreenshotImport ready={upload} brokers={brokers} onSaved={refresh} onClose={() => setUpload(null)} />}
 
       {error && (
         <section className="state" role="alert">
@@ -378,7 +364,7 @@ function Portfolio({ history, onExpired }: { history: boolean; onExpired: () => 
         <section className="state">
           <h2>No trades yet</h2>
           <p>Log your first trade to see its value and profit here.</p>
-          {!logging && <button onClick={() => setLogging("form")}>Log your first trade</button>}
+          <button onClick={log}>Log your first trade</button>
         </section>
       )}
 
@@ -514,8 +500,7 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
   const trades = [...logged].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts)); // they arrive in the order they were logged
   const [period, setPeriod] = useState(""); // "" is all time, "2026" a year, "2026-12" a month
   const [symbol, setSymbol] = useState("");
-  const [explained, setExplained] = useState<(string | null)[]>([]); // trades with a journal entry
-  useEffect(() => { api<Entry[]>("/journal").then((all) => setExplained(all.map((e) => e.trade_id))).catch(() => {}); }, []);
+  const explained = useLoad("journal", () => api<Entry[]>("/journal")).data?.map((e) => e.trade_id) ?? []; // trades with a journal entry
   const months = [...new Set(trades.map((t) => monthOf(t.ts)))].sort().reverse();
   const years = [...new Set(months.map((m) => m.slice(0, 4)))];
   const symbols = [...new Set(trades.map((t) => t.symbol))].sort();
@@ -597,8 +582,8 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
               {shownTrades.map((t) => (
                 <tr key={t.id}>
                   <td>{new Date(t.ts).toLocaleDateString(undefined, { dateStyle: "medium" })}</td>
-                  <th scope="row"><a href={`#/stock/${encodeURIComponent(t.symbol)}`}>{t.symbol}</a></th>
-                  <td>{t.side === "BUY" ? "Buy" : "Sell"}</td>
+                  <th scope="row"><span className="named"><Logo symbol={t.symbol} name={t.symbol} /><a href={`#/stock/${encodeURIComponent(t.symbol)}`}>{t.symbol}</a></span></th>
+                  <td className={t.side === "BUY" ? "gain" : "loss"}>{t.side === "BUY" ? "Buy" : "Sell"}</td>
                   <td className="r">{num(t.quantity)}</td>
                   <td className="r">{money(t.price, t.currency)}</td>
                   <td className="r">{money(t.fee)}</td>
@@ -692,89 +677,5 @@ function PositionsTable({ rows }: { rows: Position[] }) {
         </tbody>
       </table>
     </div>
-  );
-}
-
-const EMPTY = { symbol: "", side: "BUY", quantity: "", price: "", fee: "0", currency: "USD", account: "", notes: "", ts: "" };
-// What a date-and-time box expects: local time, to the minute.
-const toLocal = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-const localNow = () => toLocal(new Date());
-
-// Logs a new trade, or changes the one given as `editing`.
-function TradeForm({ positions, brokers, editing, onSaved, onClose }: { positions: Position[]; brokers: string[]; editing?: TradeRow; onSaved: (message: string) => void; onClose: () => void }) {
-  const [form, setForm] = useState(() => {
-    if (!editing) return { ...EMPTY, account: brokers[0] ?? "", ts: localNow() };
-    const { symbol, side, quantity, price, fee, currency, account, notes, ts } = editing;
-    return { symbol, side: side as string, quantity, price, fee, currency, account, notes, ts: toLocal(new Date(ts)) };
-  });
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [copy, setCopy] = useState(false); // the server already has this exact trade
-  const set = (k: keyof typeof EMPTY) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
-    setForm({ ...form, [k]: e.target.value });
-
-  async function submit(e: React.SyntheticEvent, repeat = false) {
-    e.preventDefault();
-    setSaving(true);
-    setError("");
-    setCopy(false);
-    try {
-      // The box shows no seconds, so an untouched time is sent back as it was.
-      const ts = editing && form.ts === toLocal(new Date(editing.ts)) ? editing.ts : new Date(form.ts).toISOString();
-      const body = JSON.stringify({ ...form, fee: form.fee || "0", ts, ...(!editing && { repeat }) });
-      if (editing) {
-        await api(`/trades/${encodeURIComponent(editing.id)}`, { method: "PUT", body });
-        onSaved(`Saved your changes to the ${editing.symbol} trade.`);
-        return;
-      }
-      await api("/trades", { method: "POST", body });
-      onSaved(`Saved your ${form.symbol.toUpperCase()} trade at ${form.account}.`);
-    } catch (err) {
-      setCopy(!editing && err instanceof ApiError && err.status === 409);
-      setError((err as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const at = positions.find((p) => p.symbol === form.symbol.trim().toUpperCase() && p.account.toLowerCase() === form.account.trim().toLowerCase());
-  // What they hold without the trade being changed.
-  const own = editing && at && editing.symbol === at.symbol && editing.account === at.account ? Number(editing.quantity) * (editing.side === "BUY" ? 1 : -1) : 0;
-  const held = Math.max(0, Number(at?.quantity ?? 0) - own);
-  const short = form.side === "SELL" && form.symbol && form.account && Number(form.quantity) > held;
-
-  return (
-    <section>
-      <div className="section-head">
-        <h2>{editing ? `Edit ${editing.symbol} trade` : "Log a trade"}</h2>
-        <span className="muted">{editing ? "Your holdings and profit update once you save." : "You can edit or delete it later in History."}</span>
-      </div>
-      <form onSubmit={(e) => submit(e)} className="trade-form">
-        <label className="half">Broker<BrokerInput value={form.account} used={brokers} onChange={(account) => setForm({ ...form, account })} /></label>
-        <label className="half">Date and time<input required type="datetime-local" max={localNow()} value={form.ts} onChange={set("ts")} /></label>
-        <FindMarket
-          field={{ value: form.symbol, onChange: (symbol) => setForm((now) => ({ ...now, symbol })) }}
-          // Singapore listings are priced in SGD and US ones in USD. Others keep what was chosen.
-          onAdd={(symbol) => setForm((now) => ({ ...now, symbol, currency: symbol.endsWith(".SI") ? "SGD" : symbol.includes(".") ? now.currency : "USD" }))}
-        />
-        <label>Side
-          <select value={form.side} onChange={set("side")}><option value="BUY">Buy</option><option value="SELL">Sell</option></select>
-        </label>
-        <label>Quantity<input required type="number" step="any" min="0" value={form.quantity} onChange={set("quantity")} /></label>
-        <label>Price<input required type="number" step="any" min="0" value={form.price} onChange={set("price")} /></label>
-        <label>Fee<input type="number" step="any" min="0" value={form.fee} onChange={set("fee")} /></label>
-        <label>Currency
-          <select value={form.currency} onChange={set("currency")}><option>USD</option><option>SGD</option></select>
-        </label>
-        <label className="half">Why I took it<input value={form.notes} onChange={set("notes")} /></label>
-        {short && <p className="wide" role="status">You hold {num(String(held))} {form.symbol.toUpperCase()} at {form.account}, so this would open a short position. Check the broker if that’s not what you meant.</p>}
-        <div className="actions">
-          <button type="submit" disabled={saving}>{saving ? "Saving…" : editing ? "Save changes" : "Save trade"}</button>
-          <button type="button" className="secondary" onClick={onClose}>{editing ? "Cancel" : "Close"}</button>
-          {error && <span className="error" role="alert">{error}</span>}
-          {copy && <button type="button" className="link" disabled={saving} onClick={(e) => submit(e, true)}>It’s a second trade, log it</button>}
-        </div>
-      </form>
-    </section>
   );
 }

@@ -1,5 +1,4 @@
-import { useEffect, useState } from "react";
-import { api, type Earnings, type EarningsRow, type NextReport, type Report } from "./api";
+import { api, useLoad, type Earnings, type EarningsRow, type NextReport, type Report } from "./api";
 import { fmt, tone } from "./format";
 
 const SOON = 30; // days ahead that get a heads-up
@@ -22,13 +21,7 @@ const When = ({ next }: { next: NextReport }) => <>{next.estimated ? "Expected" 
 
 // The heads-up above the watchlist.
 export function EarningsSoon({ watched }: { watched: string }) {
-  const [rows, setRows] = useState<EarningsRow[] | null>(null);
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    let current = true;
-    api<EarningsRow[]>("/earnings").then((r) => { if (current) { setRows(r); setError(false); } }).catch(() => current && setError(true));
-    return () => { current = false; };
-  }, [watched]);
+  const { data: rows, error } = useLoad(watched, () => api<EarningsRow[]>("/earnings"));
 
   const coming = (rows ?? []).filter((r) => r.next).sort((a, b) => a.next!.days - b.next!.days);
   const soon = coming.filter((r) => r.next!.days <= SOON);

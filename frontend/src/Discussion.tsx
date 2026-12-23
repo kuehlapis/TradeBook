@@ -1,17 +1,11 @@
-import { useEffect, useState } from "react";
-import { api, type Discussion as Found } from "./api";
+import { api, useLoad, type Discussion as Found } from "./api";
 import { fmt } from "./format";
 
 const count = (n: number, one: string, many: string) => `${fmt(n, { notation: "compact" })} ${n === 1 ? one : many}`;
 
 // Public posts about one stock, and links to places that can only be read on their own site.
 export function Discussion({ symbol, path }: { symbol: string; path: string }) {
-  const [data, setData] = useState<Found | null>(null);
-  useEffect(() => {
-    let current = true;
-    api<Found>(path).catch(() => ({ posts: [], failed: true })).then((found) => current && setData(found));
-    return () => { current = false; };
-  }, [path]);
+  const { data } = useLoad(path, () => api<Found>(path).catch((): Found => ({ posts: [], failed: true })));
   const ticker = symbol.replace("^", "");
   const elsewhere = [
     ...(/^[A-Z]+$/.test(symbol) ? [["Stocktwits", `https://stocktwits.com/symbol/${symbol}`]] : []), // it only knows US stocks by these symbols

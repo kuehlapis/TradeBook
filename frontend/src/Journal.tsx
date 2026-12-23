@@ -1,6 +1,6 @@
 import type { IChartApi } from "lightweight-charts";
-import { useCallback, useEffect, useState } from "react";
-import { api, type Entry, type TradeRow } from "./api";
+import { useCallback, useState } from "react";
+import { api, useLoad, type Entry, type TradeRow } from "./api";
 import { money, num } from "./format";
 
 const MAX_WIDTH = 1600;
@@ -80,20 +80,18 @@ function NoteForm({ symbol, trades, start, action, onSave, onClose }: {
 
 // Shown under the chart after a capture.
 export function SaveCapture({ symbol, picture, onClose }: { symbol: string; picture: Blob; onClose: () => void }) {
-  const [url, setUrl] = useState("");
-  const [trades, setTrades] = useState<TradeRow[] | null>(null);
-  const [saved, setSaved] = useState(false);
-  useEffect(() => {
-    const made = URL.createObjectURL(picture);
-    setUrl(made);
-    return () => URL.revokeObjectURL(made);
+  const { data, error } = useLoad("trades", () => api<TradeRow[]>("/trades"));
+  const trades = data ?? (error ? [] : null); // can still be linked later
+  const show = useCallback((img: HTMLImageElement) => {
+    img.src = URL.createObjectURL(picture);
+    return () => URL.revokeObjectURL(img.src);
   }, [picture]);
-  useEffect(() => { api<TradeRow[]>("/trades").then(setTrades).catch(() => setTrades([])); }, []); // can still be linked later
+  const [saved, setSaved] = useState(false);
 
   if (saved) return <section className="card capture" role="status"><p>Saved to your journal. <a className="more" href="#/journal">Open your journal</a></p></section>;
   return (
     <section className="card entry capture">
-      {url && <img src={url} alt="The captured chart" />}
+      <img ref={show} alt="The captured chart" />
       <div>
         <h2>Save to your journal</h2>
         {trades && (
@@ -114,25 +112,19 @@ export function SaveCapture({ symbol, picture, onClose }: { symbol: string; pict
 }
 
 export function Journal({ tradeId }: { tradeId: string | null }) {
-  const [data, setData] = useState<{ entries: Entry[]; trades: TradeRow[] } | null>(null);
-  const [error, setError] = useState("");
+  const { data, error: unloaded, reload: load } = useLoad("journal", async () => {
+    const [entries, trades] = await Promise.all([api<Entry[]>("/journal"), api<TradeRow[]>("/trades")]);
+    return { entries, trades };
+  });
+  const [failed, setFailed] = useState("");
+  const error = failed || unloaded;
   const [symbol, setSymbol] = useState("");
   const [editing, setEditing] = useState<number | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const [entries, trades] = await Promise.all([api<Entry[]>("/journal"), api<TradeRow[]>("/trades")]);
-      setData({ entries, trades });
-      setError("");
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, []);
-  useEffect(() => { load(); }, [load]);
-
   async function remove(entry: Entry) {
     if (!window.confirm(`Delete this ${entry.symbol} entry and its picture? This can’t be undone.`)) return;
-    await api(`/journal/${entry.id}`, { method: "DELETE" }).catch((e: Error) => setError(e.message));
+    setFailed("");
+    await api(`/journal/${entry.id}`, { method: "DELETE" }).catch((e: Error) => setFailed(e.message));
     load();
   }
 
@@ -145,7 +137,7 @@ export function Journal({ tradeId }: { tradeId: string | null }) {
       {error && (
         <section className="state" role="alert">
           <p className="error">Something went wrong with your journal: {error}</p>
-          <button className="secondary" onClick={load}>Try again</button>
+          <button className="secondary" onClick={() => { setFailed(""); load(); }}>Try again</button>
         </section>
       )}
       {!data && !error && <div className="skeleton" role="status" aria-label="Loading your journal"><span /><span /><span /></div>}

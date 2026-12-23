@@ -1,31 +1,31 @@
-import { useCallback, useEffect, useState } from "react";
-import { api } from "./api";
+import { useCallback, useState } from "react";
+import { api, useLoad } from "./api";
 
 export function Telegram() {
-  const [status, setStatus] = useState<{ available: boolean; connected: boolean } | null>(null);
+  const { data: status, error: unloaded, reload } = useLoad("telegram", () => api<{ available: boolean; connected: boolean }>("/telegram"));
+  // They come back here from Telegram.
+  const onReturn = useCallback(() => {
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, [reload]);
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const load = useCallback(() => api<{ available: boolean; connected: boolean }>("/telegram").then(setStatus).catch((e: Error) => setError(e.message)), []);
-  useEffect(() => {
-    load();
-    window.addEventListener("focus", load); // they come back here from Telegram
-    return () => window.removeEventListener("focus", load);
-  }, [load]);
+  const [failed, setError] = useState("");
+  const error = failed || unloaded;
 
   async function change(method: "POST" | "DELETE") {
     setBusy(true);
     setError("");
     try {
       setUrl((await api<{ url?: string }>("/telegram", { method })).url ?? "");
-      await load();
+      await reload();
     } catch (e) {
       setError((e as Error).message);
     }
     setBusy(false);
   }
   return (
-    <section className="stack">
+    <section className="stack" ref={onReturn}>
       <h2>Telegram</h2>
       {error && <p className="error" role="alert">{error}</p>}
       {!status ? !error && <p className="muted" role="status">Loading…</p>
