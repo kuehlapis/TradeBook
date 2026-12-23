@@ -773,36 +773,58 @@ def create_app(
         matches = [m["symbol"] for m in search(words, user_id)] if len(words) > 1 else []
         return words.upper() if words.upper() in matches else next(iter(matches), None)
 
+    def news_filter(user_id: int) -> tuple[list[dict[str, str]], set[str]]:
+        """What the user can tick, and what they left unticked. Stocks added later start ticked."""
+        with engine.connect() as conn:
+            hidden = db.get_news_hidden(conn, user_id)
+        return tracked(user_id), {telegram.GENERAL} if hidden is None else set(hidden)
+
+    def my_news(user_id: int) -> telegram.Answer:
+        listed, hidden = news_filter(user_id)
+        chosen = [t for t in listed if t["symbol"] not in hidden]
+        general = telegram.GENERAL not in hidden or not chosen
+        names = "Your stocks" if len(chosen) == len(listed) else ", ".join(t["name"] for t in chosen)
+        if len(chosen) < len(listed) and len(chosen) > 4:
+            names = f"{len(chosen)} of your stocks"
+        title = ("Market news" if not chosen else f"{names} and the market") if general else f"{names} in the news"
+        market_wide = [s for s in (*market.NEWS_SYMBOLS, *market.list_common()) if s not in hidden] if general else []
+        symbols = list(dict.fromkeys([*(t["symbol"] for t in chosen), *market_wide]))
+        return telegram.news(market.get_news(symbols), title), telegram.news_buttons()
+
+    def save_news_filter(hidden: set[str], user_id: int) -> telegram.Answer:
+        known = {telegram.GENERAL, *followed(user_id)[0]}
+        with engine.begin() as conn:
+            db.set_news_hidden(conn, user_id, sorted(hidden & known))
+        return my_news(user_id)
+
     def filtered_news(words: str, user_id: int) -> telegram.Answer:
         """/news general, /news AAPL, /news AAPL KO, or /news apple, coca cola"""
-        if words.lower() == "general":
-            feed = get_news(user_id)
-            return telegram.news(feed["news"], set(), "All news"), telegram.news_buttons(feed["tracked"], [])
-        listed = tracked(user_id)
-        own = {t["symbol"] for t in listed}
+        if words.lower() == telegram.GENERAL:
+            return telegram.news(get_news(user_id)["news"], "All news"), telegram.news_buttons()
+        own = set(followed(user_id)[0])
         parts = words.upper().split()
         if "," in words or not own.issuperset(parts):  # else a list of their own symbols, which needs no lookup
             parts = [p.strip() for p in words.split(",") if p.strip()]
         found = {p: p.upper() if p.upper() in own else find_symbol(p, user_id) for p in parts[:MAX_NEWS_FILTERS]}
         if missing := [p for p, symbol in found.items() if not symbol]:
             sorry = f"I couldn't find {', '.join(missing)}. Try the symbol, such as /news AAPL or /news AAPL, KO"
-            return sorry, telegram.news_buttons(listed, [])
+            return sorry, telegram.news_buttons()
         symbols = list(dict.fromkeys(s for s in found.values() if s))
-        shown = telegram.news(market.get_news(symbols), set(), f"News about {', '.join(symbols)}")
-        return shown, telegram.news_buttons(listed, [s for s in symbols if s not in own])
+        shown = telegram.news(market.get_news(symbols), f"News about {', '.join(symbols)}")
+        return shown, telegram.news_buttons([s for s in symbols if s not in own])
 
     def add_to_watchlist(symbol: str, user_id: int) -> telegram.Answer:
         try:
             watch(symbol, user_id)
         except HTTPException as e:  # full, or not a market
             return str(e.detail)
-        return f"Added {symbol} to your watchlist.", telegram.news_buttons(tracked(user_id), [])
+        return f"Added {symbol} to your watchlist.", telegram.news_buttons()
 
     uploading: dict[int, float] = {}  # when each chat last sent /upload. In memory, like the failed logins
 
     def bot_reply(chat_id: int, text: str, file: telegram.File | None = None) -> telegram.Answer:
-        command, _, rest = text.strip().partition(" ")
-        command, rest = command.partition("@")[0].lower(), rest.strip()[:40]
+        command, _, words = text.strip().partition(" ")
+        command, rest = command.partition("@")[0].lower(), words.strip()[:40]
         try:
             with engine.begin() as conn:
                 if command == "/start" and rest and db.finish_telegram(conn, rest, chat_id):
@@ -827,9 +849,11 @@ def create_app(
             if command == "/news" and rest:
                 return filtered_news(rest, user_id)
             if command == "/news":
-                found = get_news(user_id)
-                shown = telegram.news(found["news"], {t["symbol"] for t in found["tracked"]})
-                return shown, telegram.news_buttons(found["tracked"], [])
+                return my_news(user_id)
+            if command == "/filter":
+                return telegram.CHOOSE, telegram.filter_buttons(*news_filter(user_id))
+            if command == "/save":  # with what was left unticked
+                return save_news_filter(set(words.split()), user_id)
             if command == "/find":
                 return telegram.matches(search(rest, user_id) if len(rest) > 1 else []) if rest else telegram.ask_company()
             if command == "/watch" and rest:
@@ -853,8 +877,7 @@ def create_app(
     ) -> dict[str, Any]:
         if not bot or not hmac.compare_digest(x_telegram_bot_api_secret_token.encode(), bot_secret.encode()):
             raise HTTPException(403, "Not from Telegram")
-        answer = bot.answer(update)
-        return {"method": "sendMessage", **answer} if answer else {}
+        return bot.answer(update) or {}
 
     @app.get("/api/telegram")
     def telegram_status(user: SessionUser, user_id: User) -> dict[str, bool]:

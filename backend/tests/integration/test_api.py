@@ -666,7 +666,7 @@ def test_telegram_connects_once_and_shows_only_that_users_portfolio(pg_url: str,
     monkeypatch.setattr(api.market, "get_news", headlines)
     monkeypatch.setattr(api.market, "list_common", lambda: {"MSFT": "Microsoft"})
     monkeypatch.setattr(api.market, "search", lambda q: [{"symbol": names[q], "name": q}] if q in names else [])
-    assert say("/news").startswith("Your stocks in the news:\n\nAbout KO")
+    assert say("/news") == "Your stocks in the news:\n\nAbout KO\nhttps://news/KO"
     assert say("/news ko") == "News about KO:\n\nAbout KO\nhttps://news/KO"  # their own: no search
     assert say("/news apple, coca cola").startswith("News about AAPL, KO:")
     assert say("/news general").startswith("All news:") and "About ^GSPC" in say("/news general")
@@ -678,7 +678,7 @@ def test_telegram_connects_once_and_shows_only_that_users_portfolio(pg_url: str,
         rows = sent.get("reply_markup", {}).get("inline_keyboard", [])
         return sent["text"], [key["callback_data"] for row in rows for key in row]
 
-    menu = ["/news KO", "/news general", "/find"]
+    menu = ["/filter"]  # the companies themselves only show once it is pressed
     assert press("/news")[1] == menu
     assert press("/find") == (api.telegram.ASK, [])
     assert press("/find apple") == ("Which one?", ["/news AAPL"])
@@ -686,7 +686,24 @@ def test_telegram_connects_once_and_shows_only_that_users_portfolio(pg_url: str,
     shown, keys = press("/news AAPL")
     assert shown.startswith("News about AAPL:") and keys == ["/watch AAPL", *menu]
     added, keys = press("/watch AAPL")
-    assert added == "Added AAPL to your watchlist." and "/news AAPL" in keys and "/watch AAPL" not in press("/news AAPL")[1]
+    assert (added, keys) == ("Added AAPL to your watchlist.", menu) and press("/news AAPL")[1] == menu
+    panel = api.telegram.picks(api.telegram.filter_buttons([], set()))
+    assert panel == {"general": True}
+
+    def filter_shown() -> dict[str, bool]:
+        body = {"message": {"chat": {"id": chat, "type": "private"}, "text": "/filter"}}
+        headers = {"X-Telegram-Bot-Api-Secret-Token": secret}
+        sent = client(site).post("/api/telegram/webhook", json=body, headers=headers).json()
+        return api.telegram.picks(sent["reply_markup"])
+
+    assert filter_shown() == {"KO": True, "AAPL": True, "general": False}
+    assert say("/save KO general NOTMINE").startswith("AAPL in the news:\n\nAbout AAPL")
+    assert filter_shown() == {"KO": False, "AAPL": True, "general": False}
+    assert "About KO" not in say("/news")  # remembered
+    shown = say("/save KO")
+    assert shown.startswith("AAPL and the market:") and "About KO" not in shown and "About ^GSPC" in shown
+    assert say("/save KO AAPL general").startswith("Market news:")  # never nothing at all
+    assert say("/save general").startswith("Your stocks in the news:")
     assert "AAPL" in ada.get("/api/watchlist").json()["symbols"]
     monkeypatch.setattr(api, "MAX_WATCHED", 1)
     assert "up to 1" in press("/watch MSFT")[0]

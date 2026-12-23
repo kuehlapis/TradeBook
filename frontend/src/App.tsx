@@ -50,14 +50,22 @@ export default function App() {
   const user = changed !== undefined ? changed : (me.data ?? (me.error ? null : undefined)); // undefined = still checking
   const hash = useSyncExternalStore(onHash, () => window.location.hash);
 
+  const [upload, setUpload] = useState<{ ready: Promise<boolean> | null; sentId: string | null } | null>(null); // kept here, so it carries on while other pages are used
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [saves, setSaves] = useState(0); // counts uploads saved, so that the portfolio loads again
+
   const open = detailIn(hash);
   const review = hash.startsWith(REVIEW) ? hash.slice(REVIEW.length) : null;
+  if (user && review && upload?.sentId !== review) { // they followed the bot's link
+    setUpload({ ready: null, sentId: review });
+    setUploadOpen(true);
+  }
   const detail = open && (user || !open.stock) && (
     <Suspense fallback={<p className="muted" role="status">Loading…</p>}><MarketDetail key={hash} {...open} signedIn={!!user} /></Suspense>
   );
 
   const signOut = useCallback(() => {
-    api("/auth/logout", { method: "POST" }).then(() => setUser(null)).catch((e: Error) => window.alert(`You’re still signed in. ${e.message}`));
+    api("/auth/logout", { method: "POST" }).then(() => { setUser(null); setUpload(null); }).catch((e: Error) => window.alert(`You’re still signed in. ${e.message}`));
   }, []);
 
   if (user === undefined) return <main className="center muted" role="status">Loading…</main>;
@@ -123,11 +131,14 @@ export default function App() {
       <main className="wrap">
         {detail}
         {!detail && page === "#/" && <Markets news={hash === NEWS} />}
-        {!detail && page === "#/portfolio" && <Portfolio history={hash === HISTORY} review={review} onExpired={signOut} />}
+        {!detail && page === "#/portfolio" && <Portfolio history={hash === HISTORY} saves={saves} onExpired={signOut} onUpload={() => { if (!upload) setUpload({ ready: canRead(), sentId: null }); setUploadOpen(true); }} />}
         {page === "#/journal" && <Journal tradeId={hash.startsWith(TRADE_JOURNAL) ? decodeURIComponent(hash.slice(TRADE_JOURNAL.length)) : null} />}
         {page === "#/profile" && <Profile user={user} hash={hash} onUser={setUser} onSignOut={signOut} />}
         {page === "#/admin" && <Admin />}
       </main>
+      {upload && (
+        <ScreenshotImport key={upload.sentId} {...upload} open={uploadOpen} onOpen={setUploadOpen} onSaved={() => setSaves((n) => n + 1)} onClose={() => { if (review) window.location.hash = "#/portfolio"; setUpload(null); }} />
+      )}
       <LogoCredit />
     </>
   );
@@ -306,14 +317,13 @@ function Profile({ user, hash, onUser, onSignOut }: { user: User; hash: string; 
   );
 }
 
-function Portfolio({ history, review, onExpired }: { history: boolean; review: string | null; onExpired: () => void }) {
+function Portfolio({ history, saves, onExpired, onUpload }: { history: boolean; saves: number; onExpired: () => void; onUpload: () => void }) {
   const [logging, setLogging] = useState(false);
-  const [upload, setUpload] = useState<Promise<boolean> | null>(null); // set while the screenshot upload is open
   const [notice, setNotice] = useState("");
   const log = () => { setLogging(true); setNotice(""); };
 
   // Every 30 seconds also catches trades added in another tab.
-  const { data, error, reload: refresh } = useLoad("portfolio", async () => {
+  const { data, error, reload: refresh } = useLoad(`portfolio ${saves}`, async () => {
     try {
       return { ...(await api<PortfolioData>("/portfolio")), at: new Date() };
     } catch (e) {
@@ -345,15 +355,12 @@ function Portfolio({ history, review, onExpired }: { history: boolean; review: s
       <div className="title">
         <h1>Portfolio</h1>
         <div className="join">
-          <button className="secondary" onClick={() => { setUpload(canRead()); setNotice(""); }}>Upload screenshots or PDFs</button>
+          <button className="secondary" onClick={() => { onUpload(); setNotice(""); }}>Upload screenshots or PDFs</button>
           <button onClick={log}>Log trade</button>
         </div>
       </div>
       {logging && <TradeForm positions={data?.positions ?? []} brokers={brokers} onSaved={(message) => { setLogging(false); setNotice(message); refresh(); }} onClose={() => setLogging(false)} />}
       <p className="notice" role="status">{notice}</p>
-      {(upload || review) && (
-        <ScreenshotImport key={review} ready={upload} sentId={review} brokers={brokers} onSaved={refresh} onClose={() => { setUpload(null); if (window.location.hash.startsWith(REVIEW)) window.location.hash = "#/portfolio"; }} />
-      )}
 
       {error && (
         <section className="state" role="alert">

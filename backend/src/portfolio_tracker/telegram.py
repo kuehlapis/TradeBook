@@ -19,7 +19,7 @@ COMMANDS = {
     "upload": "Log trades from a screenshot or PDF",
     "price": "The latest price, such as /price AAPL",
     "dividends": "Your next and latest dividends",
-    "news": "Headlines, with buttons to pick a company. Or type /news AAPL, KO",
+    "news": "Headlines about your companies. Press Filter to choose which",
     "disconnect": "Stop this chat from seeing your portfolio",
 }
 HELP = "\n".join(["What I can do:", *(f"/{name}: {what}" for name, what in COMMANDS.items())])
@@ -39,7 +39,12 @@ Answer = str | tuple[str, dict[str, Any]]  # the text, and maybe buttons under i
 Reply = Callable[[int, str, File | None], Answer]
 UPDATES = ["message", "callback_query"]  # callback_query: a button was pressed
 ASK = "Which company? Reply with its name or symbol."
-MAX_BUTTONS = 30
+GENERAL = "general"  # general market news, ticked and unticked like a company
+TICK = "✅ "
+CHOOSE = "Tick the companies whose news you want, then press Save."
+CHOOSE_ONE = "Tick at least one first."
+MAX_BUTTONS = 90  # Telegram takes 100
+MAX_DRAFTS = 500
 
 
 def call(token: str, method: str, _seconds: float = WAIT_SECONDS + 10, **params: Any) -> Any:
@@ -85,13 +90,42 @@ def buttons(*groups: list[tuple[str, str]]) -> dict[str, Any]:
     return {"inline_keyboard": [group[i : i + 2] for group in keys for i in range(0, len(group), 2)]}
 
 
-def news_buttons(tracked: list[dict[str, str]], new: list[str]) -> dict[str, Any]:
-    """tracked: the user's own stocks. new: ones just shown that they could add."""
-    return buttons(
-        [(f"Add {symbol} to my watchlist", f"/watch {symbol}") for symbol in new],
-        [(t["name"], f"/news {t['symbol']}") for t in tracked[:MAX_BUTTONS]],
-        [("General market", "/news general"), ("Search a company", "/find")],
+def news_buttons(new: list[str] | None = None) -> dict[str, Any]:
+    """new: companies just shown that the user could add."""
+    return buttons([(f"Add {symbol} to my watchlist", f"/watch {symbol}") for symbol in new or []], [("Filter", "/filter")])
+
+
+def filter_buttons(tracked: list[dict[str, str]], hidden: set[str]) -> dict[str, Any]:
+    names = {**{t["symbol"]: t["name"] for t in tracked[:MAX_BUTTONS]}, GENERAL: "General market"}
+    panel = buttons(
+        [(name, f"/pick {symbol}") for symbol, name in names.items()],
+        [("Search a company", "/find")],
+        [("Save", "/save"), ("Cancel", "/cancel")],
     )
+    return tick(panel, set(names) - hidden)
+
+
+def picks(panel: dict[str, Any]) -> dict[str, bool]:
+    """Each symbol in the filter, and whether it is ticked."""
+    keys = [key for row in panel.get("inline_keyboard", []) for key in row]
+    return {
+        key["callback_data"].removeprefix("/pick "): key["text"].startswith(TICK)
+        for key in keys
+        if key.get("callback_data", "").startswith("/pick ")
+    }
+
+
+def tick(panel: dict[str, Any], chosen: set[str]) -> dict[str, Any]:
+    """The filter with exactly these ticked, and green."""
+
+    def draw(key: dict[str, Any]) -> dict[str, Any]:
+        command, _, symbol = key["callback_data"].partition(" ")
+        if command != "/pick":
+            return key
+        plain = {"text": key["text"].removeprefix(TICK), "callback_data": key["callback_data"]}
+        return {**plain, "text": TICK + plain["text"], "style": "success"} if symbol in chosen else plain
+
+    return {"inline_keyboard": [[draw(key) for key in row] for row in panel.get("inline_keyboard", [])]}
 
 
 def ask_company() -> Answer:
@@ -108,6 +142,10 @@ class Bot:
     def __init__(self, token: str, reply: Reply) -> None:
         self.token, self.reply = token, reply
         self._name: str | None = None
+        # What is ticked in each open filter: quick presses arrive before the message shows the one before.
+        # In memory: after a restart it is read from the message again.
+        self.drafts: dict[tuple[int, int], set[str]] = {}
+        self.lock = threading.Lock()
 
     def name(self) -> str | None:
         if self._name is None:
@@ -118,14 +156,54 @@ class Bot:
         return self._name
 
     def answer(self, update: dict[str, Any]) -> dict[str, Any] | None:
-        """The message to send back, if any."""
+        """The Telegram method to call back, if any, with what it needs."""
         found = read(update)
         if not found:
             return None
-        if pressed := update.get("callback_query"):
-            with suppress(OSError):  # only stops the button's spinner
-                call(self.token, "answerCallbackQuery", _seconds=5, callback_query_id=pressed["id"])
-        return message(found[0], self.reply(*found))
+        pressed = update.get("callback_query")
+        if not pressed:
+            return {"method": "sendMessage", **message(found[0], self.reply(*found))}
+        chat_id, text, _ = found
+        shown = pressed["message"]
+        edit = {"chat_id": chat_id, "message_id": shown.get("message_id")}
+        command, _, symbol = text.partition(" ")
+        note = {}
+        if command in ("/filter", "/pick", "/save", "/cancel"):
+            panel = shown.get("reply_markup") or {}
+            chosen = self._draft((chat_id, shown.get("message_id", 0)), command, symbol, panel)
+            if command == "/save":
+                text = " ".join(["/save", *(s for s in picks(panel) if s not in chosen)])
+                note = {} if chosen else {"text": CHOOSE_ONE, "show_alert": True}
+        with suppress(OSError):  # stops the button's spinner
+            call(self.token, "answerCallbackQuery", _seconds=5, callback_query_id=pressed["id"], **note)
+        if note:
+            return None
+        if command == "/pick":
+            return {"method": "editMessageReplyMarkup", **edit, "reply_markup": tick(panel, chosen)}
+        if command == "/cancel":
+            return {"method": "editMessageReplyMarkup", **edit, "reply_markup": news_buttons()}
+        answer = self.reply(chat_id, text, None)
+        if command == "/filter" and not isinstance(answer, str):  # opens under the news, which stays
+            return {"method": "editMessageReplyMarkup", **edit, "reply_markup": answer[1]}
+        if command == "/save" and not isinstance(answer, str):
+            return {"method": "editMessageText", **edit, **message(chat_id, answer)}
+        return {"method": "sendMessage", **message(chat_id, answer)}
+
+    def _draft(self, key: tuple[int, int], command: str, symbol: str, panel: dict[str, Any]) -> set[str]:
+        with self.lock:
+            if command == "/filter":
+                self.drafts.pop(key, None)
+                return set()
+            chosen = self.drafts.pop(key, None)
+            if chosen is None:
+                chosen = {s for s, on in picks(panel).items() if on}
+            if command == "/pick":
+                chosen = chosen ^ {symbol}
+            if command == "/pick" or (command == "/save" and not chosen):  # still open
+                self.drafts[key] = chosen
+                while len(self.drafts) > MAX_DRAFTS:
+                    self.drafts.pop(next(iter(self.drafts)))
+            return chosen
 
     def start(self, webhook: str | None, secret: str) -> None:
         """With a public address Telegram calls us, which also wakes a sleeping server. Without one, we ask Telegram."""
@@ -155,7 +233,7 @@ class Bot:
                 for update in call(self.token, "getUpdates", offset=after, timeout=WAIT_SECONDS, allowed_updates=UPDATES):
                     after = update["update_id"] + 1
                     if answer := self.answer(update):
-                        call(self.token, "sendMessage", **answer)
+                        call(self.token, answer.pop("method"), **answer)
             except HTTPError as e:
                 if e.code in (401, 404, 409):  # wrong token, or the live site already answers for this bot
                     logger.error("Telegram refused (%s), so the bot is off in this copy of TradeBook", e.code)
@@ -223,14 +301,7 @@ def price(quote: dict[str, Any] | None) -> str:
     return f"{quote['name']} {quote['symbol']}: {last:,.2f}{change}\nPrices can be 15 minutes old or more."
 
 
-def news(stories: list[dict[str, Any]], own: set[str], title: str = "") -> str:
-    """title: what the stories were filtered by. Without one, stories about the user's own stocks come first."""
-    if title:
-        shown = [f"{s['title']}\n{s['url']}" for s in stories[:5]]
-        return "\n\n".join([f"{title}:", *shown]) if shown else f"{title}: no headlines right now."
-    mine = [s for s in stories if own & set(s["symbols"])]
-    if not stories:
-        return "No headlines right now. Try again in a few minutes."
-    return "\n\n".join(
-        ["Your stocks in the news:" if mine else "Market news:", *(f"{s['title']}\n{s['url']}" for s in (mine or stories)[:5])]
-    )
+def news(stories: list[dict[str, Any]], title: str) -> str:
+    """title: what the stories are about."""
+    shown = [f"{s['title']}\n{s['url']}" for s in stories[:5]]
+    return "\n\n".join([f"{title}:", *shown]) if shown else f"{title}: no headlines right now."

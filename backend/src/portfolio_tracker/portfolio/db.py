@@ -79,6 +79,7 @@ telegram = Table(  # one row per user who has asked for a link
     Column("session_version", Integer, nullable=False),  # as for sessions: a new password ends the connection
     Column("code_hash", String, unique=True),
     Column("code_expires", DateTime(timezone=True)),
+    Column("news_hidden", JSONB(none_as_null=True)),  # symbols left out of the bot's news. Null: never chosen
 )
 
 companies = Table(  # filled by its migration, only to match misspelled searches
@@ -303,6 +304,14 @@ def telegram_user(conn: Connection, chat_id: int) -> int | None:
 def has_telegram(conn: Connection, user_id: int, session_version: int) -> bool:
     live = (telegram.c.session_version == session_version, telegram.c.chat_id.is_not(None))
     return conn.execute(select(telegram.c.user_id).where(telegram.c.user_id == user_id, *live)).scalar() is not None
+
+
+def get_news_hidden(conn: Connection, user_id: int) -> list[str] | None:
+    return conn.execute(select(telegram.c.news_hidden).where(telegram.c.user_id == user_id)).scalar()
+
+
+def set_news_hidden(conn: Connection, user_id: int, hidden: list[str]) -> None:
+    conn.execute(update(telegram).where(telegram.c.user_id == user_id).values(news_hidden=hidden))
 
 
 def stop_telegram(conn: Connection, user_id: int) -> None:

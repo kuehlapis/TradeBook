@@ -7,7 +7,8 @@ function show(box: HTMLDialogElement) {
 }
 
 // Floats over the page, which can't be used until it closes. warning: asked first, when closing would lose something.
-export function Dialog({ title, warning, onClose, children }: { title: string; warning?: string; onClose: () => void; children: ReactNode }) {
+// closeLabel: when closing only hides it.
+export function Dialog({ title, warning, closeLabel = "Close", onClose, children }: { title: string; warning?: string; closeLabel?: string; onClose: () => void; children: ReactNode }) {
   const id = useId();
   const leave = (box: HTMLDialogElement) => { if (!warning || window.confirm(warning)) box.close(); };
   return (
@@ -19,7 +20,7 @@ export function Dialog({ title, warning, onClose, children }: { title: string; w
     >
       <div className="section-head">
         <h2 id={id}>{title}</h2>
-        <button type="button" className="secondary" onClick={(e) => leave(e.currentTarget.closest("dialog")!)}>Close</button>
+        <button type="button" className="secondary" onClick={(e) => leave(e.currentTarget.closest("dialog")!)}>{closeLabel}</button>
       </div>
       {children}
     </dialog>

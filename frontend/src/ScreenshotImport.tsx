@@ -1,10 +1,12 @@
-import { Suspense, use, useState } from "react";
+import { Suspense, use, useCallback, useRef, useState } from "react";
 import { api, useLoad, type Portfolio, type ReadScreenshot } from "./api";
 import { Dialog } from "./Dialog";
 import { likelyBroker } from "./duplicates";
 import { prepare, readUpload, waitForRead } from "./readScreenshot";
 import { CURRENCIES, toPosition, toRow } from "./screenshotRows";
 import { ScreenshotReview, type Reading, type Saved } from "./ScreenshotReview";
+import { Toast } from "./Toast";
+import { UploadStatus } from "./UploadStatus";
 
 // Can the site read screenshots? Asked when the user opens the upload.
 export const canRead = () => api<{ shared: boolean }>("/screenshots").then((r) => r.shared, () => false);
@@ -29,12 +31,17 @@ function add(batch: Batch, found: ReadScreenshot, brokers: string[], about = (te
 
 const empty = (): Batch => ({ readings: [], skipped: 0, problems: [], errors: [] });
 
+// The ones used last come first.
+const brokersOf = (saved: Saved) => [...new Set(saved.logged.map((t) => t.account))];
+
 // Reads every file at once. One that fails doesn’t lose the others.
-async function readFiles(files: File[], brokers: string[]): Promise<Batch> {
-  const results = await Promise.allSettled(files.map(async (file) => {
+async function readFiles(files: File[]): Promise<{ batch: Batch; now: Saved }> {
+  const reads = Promise.allSettled(files.map(async (file) => {
     const upload = await prepare(file);
     return { upload, found: await readUpload(upload) };
   }));
+  // Fetched now, so trades saved a moment ago count as already logged, and alongside, so they add no wait.
+  const [results, now] = await Promise.all([reads, loadSaved()]);
   const batch = empty();
   results.forEach((result, i) => {
     const { name } = files[i];
@@ -44,9 +51,10 @@ async function readFiles(files: File[], brokers: string[]): Promise<Batch> {
       return;
     }
     const { upload, found } = result.value;
-    add(batch, found, brokers, about).files.push({ name, url: URL.createObjectURL(upload), pdf: upload.type === "application/pdf" });
+    add(batch, found, brokersOf(now), about).files.push({ name, url: URL.createObjectURL(upload), pdf: upload.type === "application/pdf" });
   });
-  return batch;
+  nameBrokers(batch, now.logged);
+  return { batch, now };
 }
 
 async function loadSaved(): Promise<Saved> {
@@ -62,7 +70,7 @@ function nameBrokers(batch: Batch, logged: Saved["logged"]) {
 async function loadSent(id: string): Promise<{ batch: Batch; now: Saved }> {
   const [found, now] = await Promise.all([waitForRead(id), loadSaved()]);
   const batch = empty();
-  add(batch, found, now.logged.map((t) => t.account));
+  add(batch, found, brokersOf(now));
   nameBrokers(batch, now.logged);
   return { batch, now };
 }
@@ -75,43 +83,58 @@ function Picker({ ready, busy, onPick }: { ready: Promise<boolean>; busy: boolea
         <input type="file" multiple accept="image/*,application/pdf" disabled={busy} onChange={(e) => { const files = [...(e.target.files ?? [])]; e.target.value = ""; if (files.length) onPick(files); }} />
       </label>
       <p className="muted">Your files are sent to Google’s Gemini AI to be read. TradeBook deletes them once they’ve been read, but Google may keep them. Crop your name and account number out of a screenshot first. A PDF is sent whole, with any personal details in it.</p>
-      <p className="muted">You can choose several at once. Each one counts towards a daily limit. PDFs can be up to 3.5 MB.</p>
+      <p className="muted">You can choose several at once. Each one counts towards a daily limit. PDFs can be up to 3.5 MB. They’re read in the background, so you can keep using TradeBook.</p>
     </>
   );
 }
 
+const outcome = ({ readings }: Batch) => (readings.length === 0 ? "Your files couldn’t be read" : readings.some((r) => r.rows.length > 0) ? "Trades processed" : "No trades found");
+
 // sentId: check a file sent to the Telegram bot, instead of choosing one here.
-export function ScreenshotImport({ ready, sentId, brokers, onSaved, onClose }: { ready: Promise<boolean> | null; sentId: string | null; brokers: string[]; onSaved: () => void; onClose: () => void }) {
-  const sent = useLoad(sentId, () => loadSent(sentId!));
+// open: false while it is collapsed. The files are still being read, so the rest of the site can be used.
+export function ScreenshotImport({ ready, sentId, open, onOpen, onSaved, onClose }: { ready: Promise<boolean> | null; sentId: string | null; open: boolean; onOpen: (open: boolean) => void; onSaved: () => void; onClose: () => void }) {
+  const [toast, setToast] = useState("");
+  const hideToast = useCallback(() => setToast(""), []);
+  const showing = useRef(open); // what it is once the files are read, not when that began
+  showing.current = open;
+  function arrive(text: string) {
+    if (showing.current) return;
+    setToast(text);
+    if (!document.querySelector("dialog[open]")) onOpen(true); // else they are in the middle of a form: it waits at the bottom right
+  }
+  const sent = useLoad(sentId, () => loadSent(sentId!).then((r) => { arrive(outcome(r.batch)); return r; }, (e) => { arrive("Your file couldn’t be read"); throw e; }));
   const [picked, setRead] = useState<Batch | null>(null);
   const read = picked ?? sent.data?.batch ?? null;
   const [loaded, setKnown] = useState<Saved | null>(null);
   const known = loaded ?? sent.data?.now ?? { held: [], logged: [] };
   const [finished, setFinished] = useState<Reading[]>([]); // the brokers whose lines were saved
   const [working, setBusy] = useState("");
-  const busy = working || (sentId && !sent.data && !sent.error ? "Reading your file. This can take a minute or two." : "");
+  const [picking, setPicking] = useState(false);
+  const reading = picking || Boolean(sentId && !sent.data && !sent.error);
+  const busy = working || (reading ? "Reading your files. This can take a minute or two. You can collapse this and keep using TradeBook." : "");
   const [failed, setError] = useState("");
   const error = failed || sent.error;
   const [saved, setSaved] = useState("");
   const pending = read?.readings.some((r) => r.rows.length > 0 && !finished.includes(r));
 
   async function pick(files: File[]) {
-    setBusy(`Reading your ${files.length === 1 ? "file" : `${files.length} files`}. This can take a minute or two.`);
+    setPicking(true);
+    onOpen(false); // reading takes a minute or two: it carries on at the bottom right, and opens again when done
     setError("");
     setSaved("");
     setFinished([]);
     read?.readings.forEach((r) => r.files.forEach((f) => URL.revokeObjectURL(f.url)));
     setRead(null);
     try {
-      // Fetched now, so trades saved a moment ago count as already logged, and alongside, so they add no wait.
-      const [batch, now] = await Promise.all([readFiles(files, brokers), loadSaved()]);
-      nameBrokers(batch, now.logged);
+      const { batch, now } = await readFiles(files);
       setKnown(now);
       setRead(batch);
+      arrive(outcome(batch));
     } catch (e) {
       setError((e as Error).message);
+      arrive("Your files couldn’t be read");
     } finally {
-      setBusy("");
+      setPicking(false);
     }
   }
 
@@ -128,7 +151,9 @@ export function ScreenshotImport({ ready, sentId, brokers, onSaved, onClose }: {
   }
 
   return (
-    <Dialog title={sentId ? "Add from Telegram" : "Add from screenshots or PDFs"} warning={working || pending ? "Close this? Anything you haven’t saved will be lost." : undefined} onClose={onClose}>
+    <>
+    {!open && <UploadStatus reading={reading} onOpen={() => onOpen(true)} />}
+    {open && <Dialog title={sentId ? "Add from Telegram" : "Add from screenshots or PDFs"} warning={working || pending ? "Close this? Anything you haven’t saved will be lost." : undefined} closeLabel={reading ? "Collapse" : undefined} onClose={reading ? () => onOpen(false) : onClose}>
       <div className="shot">
         {sentId ? <p className="muted">Your file is in your Telegram chat. Open it there to check these lines.</p>
           : ready && <Suspense fallback={<p className="muted" role="status">Loading…</p>}><Picker ready={ready} busy={Boolean(busy)} onPick={pick} /></Suspense>}
@@ -143,8 +168,10 @@ export function ScreenshotImport({ ready, sentId, brokers, onSaved, onClose }: {
           </div>
         )}
         {read && read.readings.length > 0 && read.readings.every((r) => r.rows.length === 0) && <p>No completed trades or holdings found.</p>}
-        {read?.readings.map((r, i) => <ScreenshotReview key={i} read={r} saved={known} brokers={brokers} busy={Boolean(busy)} onSaving={() => { setBusy("Saving…"); setError(""); }} onSaved={(done, failed) => finish(r, done, failed)} />)}
+        {read?.readings.map((r, i) => <ScreenshotReview key={i} read={r} saved={known} brokers={brokersOf(known)} busy={Boolean(busy)} onSaving={() => { setBusy("Saving…"); setError(""); }} onSaved={(done, failed) => finish(r, done, failed)} />)}
       </div>
-    </Dialog>
+    </Dialog>}
+    {toast && <Toast text={toast} onGone={hideToast} />}
+    </>
   );
 }

@@ -76,7 +76,10 @@ def test_buttons_and_replies_to_the_search_question_become_commands() -> None:
 
 def test_buttons_stay_within_telegrams_limits() -> None:
     many = [{"symbol": f"{i:030}", "name": "N" * 90} for i in range(200)]
-    rows = telegram.news_buttons(many, [m["symbol"] for m in many[:5]])["inline_keyboard"]
+    rows = (
+        telegram.filter_buttons(many, set())["inline_keyboard"]
+        + telegram.news_buttons([m["symbol"] for m in many[:5]])["inline_keyboard"]
+    )
     keys = [key for row in rows for key in row]
     assert len(keys) <= 100 and all(len(row) <= 2 for row in rows)
     assert all(len(key["callback_data"].encode()) <= 64 for key in keys)
@@ -87,6 +90,40 @@ def test_a_press_is_answered_even_if_the_spinner_cannot_be_stopped(monkeypatch: 
     press = {"id": "9", "data": "/find", "message": {"chat": {"id": 1, "type": "private"}}}
     sent = telegram.Bot("t", lambda chat, text, file: telegram.ask_company()).answer({"callback_query": press})
     assert sent and (sent["text"], sent["reply_markup"]["force_reply"]) == (telegram.ASK, True)
+
+
+def test_quick_presses_in_the_filter_are_all_kept_and_save_sends_what_is_unticked(monkeypatch: pytest.MonkeyPatch) -> None:
+    alerts: list[Any] = []
+    asked: list[str] = []
+    monkeypatch.setattr(telegram, "call", lambda *a, **k: alerts.append(k.get("text")))
+
+    def reply(chat: int, text: str, file: Any) -> telegram.Answer:
+        asked.append(text)
+        return "new headlines", telegram.news_buttons()
+
+    bot = telegram.Bot("t", reply)
+    panel = telegram.filter_buttons([{"symbol": s, "name": s.title()} for s in ("AAPL", "KO", "TSLA")], {"TSLA", "general"})
+    assert telegram.picks(panel) == {"AAPL": True, "KO": True, "TSLA": False, "general": False}
+    assert panel["inline_keyboard"][0][0] == {"text": "✅ Aapl", "callback_data": "/pick AAPL", "style": "success"}
+
+    def press(data: str) -> Any:  # always with the panel as it was first shown, as when pressing quickly
+        shown = {"message_id": 5, "chat": {"id": 1, "type": "private"}, "reply_markup": panel}
+        return bot.answer({"callback_query": {"id": "9", "data": data, "message": shown}})
+
+    press("/pick AAPL")
+    edited = press("/pick TSLA")
+    assert (edited["method"], edited["message_id"]) == ("editMessageReplyMarkup", 5)
+    assert telegram.picks(edited["reply_markup"]) == {"AAPL": False, "KO": True, "TSLA": True, "general": False}
+    saved = press("/save")
+    assert asked == ["/save AAPL general"]
+    assert (saved["method"], saved["text"], saved["message_id"]) == ("editMessageText", "new headlines", 5)
+
+    press("/pick AAPL")
+    press("/pick KO")
+    assert press("/save") is None and alerts[-1] == telegram.CHOOSE_ONE  # and what was unticked stays unticked
+    assert telegram.picks(press("/pick TSLA")["reply_markup"])["AAPL"] is False
+    assert press("/cancel")["reply_markup"] == telegram.news_buttons()
+    assert len(asked) == 1 and bot.drafts == {}
 
 
 def test_a_download_stops_just_past_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
