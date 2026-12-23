@@ -284,6 +284,7 @@ def _ask(client: Any, model: str, history: list[Any], seconds: float) -> Any:
         status = getattr(e, "status_code", None)
         logger.warning("%s failed: %s %s", model, type(e).__name__, status)  # not the message: it could repeat the key
         if status in (401, 403) or (status == 400 and "api key" in str(e).lower()):
+            logger.error("Google refused GEMINI_API_KEY, so no screenshots can be read")
             raise KeyRefused("Screenshot upload isn't set up correctly on our side. You can log trades by hand.") from e
         if status == 429:
             raise ReadError("The screenshot reader is busy. Wait a minute, then try again.") from e

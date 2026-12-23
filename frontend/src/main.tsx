@@ -22,7 +22,9 @@ class Catch extends Component<{ children: ReactNode }, { failed: boolean }> {
 }
 
 // People could once save their own Gemini key here. It's a secret, so don't leave it behind.
+// shortcut: only clears browsers that come back before then; delete this in mid-2027
 try {
+  sessionStorage.removeItem("gemini-key");
   localStorage.removeItem("gemini-key");
 } catch {
   // storage is blocked, so nothing was kept

@@ -29,6 +29,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi import Path as UrlPath
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field, StringConstraints
@@ -37,7 +38,7 @@ from sqlalchemy.exc import OperationalError
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
-from portfolio_tracker import discussion, history, live, market, prices, screenshots, telegram
+from portfolio_tracker import azure_jobs, discussion, history, live, market, prices, screenshots, telegram
 from portfolio_tracker.passwords import DUMMY_HASH, hash_password, verify_password
 from portfolio_tracker.portfolio import db
 from portfolio_tracker.portfolio.engine import PortfolioEngine
@@ -54,7 +55,7 @@ CONTENT_POLICY = "; ".join(
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",  # inline: the chart library adds its own styles
         "font-src https://fonts.gstatic.com",
         "img-src 'self' blob: https://s.yimg.com https://img.logo.dev",  # blob: previews of a picture before it is sent
-        "connect-src 'self'",
+        "connect-src 'self' https://tradebook.blob.core.windows.net",  # screenshots are uploaded straight to Azure
         "object-src 'none'",
         "base-uri 'none'",
         "form-action 'self'",
@@ -123,7 +124,7 @@ OPENING = "Opening position"  # the note on a holding added without its trades
 MAX_SIGNUPS = 30  # attempts an hour for the whole site: addresses are easy to fake, a total is not
 SIGNUP_SECONDS = 60 * 60
 
-# Reads with the site's own Gemini key cost its owner money, and anyone can sign up.
+# Every read uses the site's Gemini key, which costs its owner money, and anyone can sign up.
 MAX_READS_PER_USER = 5  # a day
 MAX_READS_PER_SITE = 20  # a day
 MAX_SCREENSHOT_BYTES = 3_500_000
@@ -457,11 +458,42 @@ def create_app(
     def screenshot_key(user_id: User) -> dict[str, bool]:
         return {"shared": bool(site_key)}
 
-    @app.post("/api/screenshots")
+    def count_site_read(user_id: int) -> None:
+        with engine.connect() as conn, conn.begin() as counting:
+            mine, everyone = db.count_screenshot_read(conn, user_id)
+            if mine > MAX_READS_PER_USER or everyone > MAX_READS_PER_SITE:
+                counting.rollback()
+                raise HTTPException(429, "Today's limit for reading screenshots has been reached. Please try again tomorrow.")
+
+    def azure_down(error: OSError) -> HTTPException:
+        logger.error("Azure screenshot reader failed: %s", type(error).__name__)  # not the message: it can name the server
+        return HTTPException(502, "The screenshot reader isn't available right now. Please try again later.")
+
+    @app.post("/api/screenshots/uploads")
+    def screenshot_upload(user_id: User) -> Any:
+        """A link the browser uploads the picture to. Azure then reads it in the background."""
+        if not site_key or not azure_jobs.enabled():
+            raise HTTPException(404, "Background reading is off")
+        count_site_read(user_id)
+        try:
+            return azure_jobs.upload_link(user_id)
+        except OSError as e:
+            raise azure_down(e) from e
+
+    @app.get("/api/screenshots/{read_id}")
+    def screenshot_result(read_id: Annotated[str, UrlPath(pattern=r"^[0-9a-f]{32}$")], user_id: User) -> Any:
+        if not azure_jobs.enabled():
+            raise HTTPException(404, "Background reading is off")
+        try:
+            return azure_jobs.result(user_id, read_id)
+        except OSError as e:
+            raise azure_down(e) from e
+
+    @app.post("/api/screenshots")  # the fallback without Azure, such as on your own computer
     def read_screenshot(file: UploadFile, user_id: User) -> dict[str, Any]:
         """Returns the trades and positions found. It does not save them: the user checks them first."""
         if not site_key:
-            raise HTTPException(503, "Screenshot upload isn't available. You can log trades by hand.")
+            raise HTTPException(404, "Reading screenshots is off")
         jpeg = file.file.read(MAX_SCREENSHOT_BYTES + 1)
         if len(jpeg) > MAX_SCREENSHOT_BYTES:
             raise HTTPException(413, "That image is too large")
@@ -469,11 +501,7 @@ def create_app(
         # other files renamed .jpg and pictures cut off on the way.
         if not (jpeg.startswith(b"\xff\xd8\xff") and jpeg.endswith(b"\xff\xd9")):
             raise HTTPException(422, "That file isn't a complete JPEG image")
-        with engine.connect() as conn, conn.begin() as counting:
-            mine, everyone = db.count_screenshot_read(conn, user_id)
-            if mine > MAX_READS_PER_USER or everyone > MAX_READS_PER_SITE:
-                counting.rollback()
-                raise HTTPException(429, "Today's limit for reading screenshots has been reached. Please try again tomorrow.")
+        count_site_read(user_id)
         try:
             return read_picture(jpeg, site_key)
         except screenshots.ReadError as e:

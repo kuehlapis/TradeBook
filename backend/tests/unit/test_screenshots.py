@@ -193,6 +193,7 @@ def test_problems_become_plain_messages_and_the_key_is_never_logged(
     with pytest.raises(ReadError, match=message):
         read_screenshot(b"jpeg", "secret-key", gemini)
     assert len(gemini.sent) == (1 if isinstance(answer, WrongKey) else 2)  # a refused key isn't tried twice
+    assert ("GEMINI_API_KEY" in caplog.text) == isinstance(answer, WrongKey)  # so the site's owner notices
     assert "secret-key" not in caplog.text
 
 

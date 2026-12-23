@@ -205,7 +205,47 @@ def test_screenshots_are_off_without_a_key(pg_url: str, monkeypatch: pytest.Monk
     c.post("/api/auth/register", json={"email": new_email("tom"), "password": "long enough"})
     assert c.get("/api/screenshots").json() == {"shared": False}
     jpeg = {"file": ("s.jpg", b"\xff\xd8\xff rest\xff\xd9")}
-    assert c.post("/api/screenshots", files=jpeg).status_code == 503
+    assert c.post("/api/screenshots", files=jpeg).status_code == 404
+    monkeypatch.setattr(api.azure_jobs, "enabled", lambda: True)
+    assert c.post("/api/screenshots/uploads").status_code == 404
+
+
+def test_azure_reads_are_limited_and_belong_to_one_user(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "the-sites-key")
+    monkeypatch.setattr(api, "MAX_READS_PER_USER", 1)
+    monkeypatch.setattr(api, "MAX_READS_PER_SITE", 10**6)
+    monkeypatch.setattr(api.azure_jobs, "enabled", lambda: False)
+    monkeypatch.setattr(api.azure_jobs, "upload_link", lambda user_id: {"id": "a" * 32, "url": f"https://blob/{user_id}"})
+    monkeypatch.setattr(api.azure_jobs, "result", lambda user_id, read_id: {"status": "pending", "asked": [user_id, read_id]})
+    c = client(create_app(pg_url, "test-secret"))
+    read = f"/api/screenshots/{'a' * 32}"
+    assert (c.post("/api/screenshots/uploads").status_code, c.get(read).status_code) == (401, 401)
+    me = c.post("/api/auth/register", json={"email": new_email("uma"), "password": "long enough"}).json()["id"]
+    assert (c.post("/api/screenshots/uploads").status_code, c.get(read).status_code) == (404, 404)  # Azure isn't set up
+    monkeypatch.setattr(api.azure_jobs, "enabled", lambda: True)
+    assert c.post("/api/screenshots/uploads").json() == {"id": "a" * 32, "url": f"https://blob/{me}"}
+    assert c.post("/api/screenshots/uploads").status_code == 429
+    assert c.get(read).json() == {"status": "pending", "asked": [me, "a" * 32]}
+    for bad in ("a" * 31, "A" * 32, "uploads"):
+        assert c.get(f"/api/screenshots/{bad}").status_code == 422
+
+
+def test_azure_being_down_is_a_plain_message(
+    pg_url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def down(*_: Any) -> Any:
+        raise TimeoutError("secret-host")
+
+    monkeypatch.setenv("GEMINI_API_KEY", "the-sites-key")
+    monkeypatch.setattr(api, "MAX_READS_PER_SITE", 10**6)
+    monkeypatch.setattr(api.azure_jobs, "enabled", lambda: True)
+    monkeypatch.setattr(api.azure_jobs, "upload_link", down)
+    monkeypatch.setattr(api.azure_jobs, "result", down)
+    c = client(create_app(pg_url, "test-secret"))
+    c.post("/api/auth/register", json={"email": new_email("vic"), "password": "long enough"})
+    for answer in (c.post("/api/screenshots/uploads"), c.get(f"/api/screenshots/{'a' * 32}")):
+        assert (answer.status_code, "available" in answer.json()["detail"]) == (502, True)
+    assert "TimeoutError" in caplog.text and "secret-host" not in caplog.text
 
 
 def test_screenshot_reads_are_limited(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -623,4 +663,8 @@ def test_the_website_may_only_run_its_own_code(pg_url: str, tmp_path: Path, monk
     site = client(create_app(pg_url, "test-secret"))
     for page in ("/", "/any/page"):
         policy = site.get(page).headers["Content-Security-Policy"].split("; ")
-        assert {"script-src 'self'", "connect-src 'self'", "frame-ancestors 'none'"} <= set(policy)
+        assert {
+            "script-src 'self'",
+            "connect-src 'self' https://tradebook.blob.core.windows.net",
+            "frame-ancestors 'none'",
+        } <= set(policy)

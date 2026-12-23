@@ -70,6 +70,7 @@ Database migrations run automatically when the app starts.
 | `PT_HTTPS_ONLY` | Yes | `1` on the live site, so the cookie is sent only over HTTPS |
 | `PT_REDIS_URL` | No | Shares cached prices, charts and news between restarts. Without it, the app caches in its own memory |
 | `GEMINI_API_KEY` | No | Reads screenshots, up to a daily limit. Without it, screenshot upload is off. Use a paid-plan key: on the free plan Google's staff may read what is sent |
+| `PT_AZURE_FUNCTION_URL` / `PT_AZURE_FUNCTION_KEY` | No | Reads screenshots in the background with an [Azure Function](https://github.com/kuehlapis/azure-practice). The URL ends in `/api`. Needs `GEMINI_API_KEY` too. Without them, the app reads screenshots itself |
 | `LOGO_API_KEY` | No | Company logos. Use Logo.dev's publishable key (`pk_...`), because browsers can see it |
 | `TELEGRAM_KEY` | No | Turns on the Telegram bot. Use a different bot on your computer from the one on the live site |
 

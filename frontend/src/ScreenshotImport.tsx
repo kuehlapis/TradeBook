@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type Position, type ReadPosition, type ReadScreenshot, type ReadTrade, type TradeRow } from "./api";
+import { api, ApiError, type Position, type ReadPosition, type ReadScreenshot, type ReadTrade, type TradeRow } from "./api";
 import { BrokerInput } from "./Broker";
 import { findDuplicates } from "./duplicates";
 import { money, num } from "./format";
@@ -18,6 +18,35 @@ async function toJpeg(file: File): Promise<Blob> {
   canvas.height = Math.round(image.height * scale);
   canvas.getContext("2d")!.drawImage(image, 0, 0, canvas.width, canvas.height);
   return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("That image couldn’t be prepared."))), "image/jpeg", 0.9));
+}
+
+const POLL_MS = 2000;
+const GIVE_UP_MS = 120_000;
+type Read = { status: "pending" } | { status: "failed"; error: string } | ({ status: "done" } & ReadScreenshot);
+
+// Azure reads the picture in the background. Where that isn’t set up, the server reads it while we wait.
+async function readPicture(jpeg: Blob): Promise<ReadScreenshot> {
+  const link = await api<{ id: string; url: string }>("/screenshots/uploads", { method: "POST" }).catch((e) => {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  });
+  if (!link) {
+    const body = new FormData();
+    body.append("file", jpeg, "screenshot.jpg");
+    return api<ReadScreenshot>("/screenshots", { method: "POST", body });
+  }
+  const sent = await fetch(link.url, { method: "PUT", body: jpeg, headers: { "x-ms-blob-type": "BlockBlob" } }).catch(() => null);
+  if (!sent?.ok) throw new Error("Your screenshot couldn’t be uploaded. Please try again.");
+  for (const end = Date.now() + GIVE_UP_MS; Date.now() < end; ) {
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    const read = await api<Read>(`/screenshots/${link.id}`).catch((e): Read => {
+      if (e instanceof ApiError && e.status < 500) throw e;
+      return { status: "pending" }; // a hiccup: the picture is still being read, so ask again
+    });
+    if (read.status === "done") return read;
+    if (read.status === "failed") throw new Error(read.error);
+  }
+  throw new Error("Reading your screenshot is taking too long. Please try again later.");
 }
 
 const toLocal = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
@@ -40,7 +69,7 @@ function toRow(t: ReadTrade, id: number): Row {
 const toPosition = (p: ReadPosition, id: number): Row => ({ id, kind: "position", include: false, timed: false, again: false, symbol: p.symbol ?? "", side: "BUY", quantity: p.quantity ?? "", price: p.average_cost ?? "", fee: "0", currency: p.currency && CURRENCIES.includes(p.currency) ? p.currency : "", when: "", total: p.total_cost ?? "", shown: "" });
 
 export function ScreenshotImport({ brokers, onSaved, onClose }: { brokers: string[]; onSaved: () => void; onClose: () => void }) {
-  const [shared, setShared] = useState<boolean>(); // does the site have a Gemini key? undefined = still asking
+  const [shared, setShared] = useState<boolean>(); // can the site read screenshots? undefined = still asking
   useEffect(() => { api<{ shared: boolean }>("/screenshots").then((r) => setShared(r.shared)).catch(() => setShared(false)); }, []);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [held, setHeld] = useState<Position[]>([]);
@@ -56,7 +85,7 @@ export function ScreenshotImport({ brokers, onSaved, onClose }: { brokers: strin
 
   async function read(file: File | undefined) {
     if (!file) return;
-    setBusy("Reading your screenshot. This can take up to a minute.");
+    setBusy("Reading your screenshot. This can take a minute or two.");
     setError("");
     setSaved("");
     setRows(null);
@@ -64,9 +93,7 @@ export function ScreenshotImport({ brokers, onSaved, onClose }: { brokers: strin
     try {
       const jpeg = await toJpeg(file);
       setPreview((old) => { if (old) URL.revokeObjectURL(old); return URL.createObjectURL(jpeg); });
-      const body = new FormData();
-      body.append("file", jpeg, "screenshot.jpg");
-      const { broker: seen, trades: found, positions, problems: hard } = await api<ReadScreenshot>("/screenshots", { method: "POST", body });
+      const { broker: seen, trades: found, positions, problems: hard } = await readPicture(jpeg);
       const [trades, now] = await Promise.all([api<TradeRow[]>("/trades"), api<Position[]>("/positions")]); // fetched now, so trades saved a moment ago count as already logged
       const supported = (t: { currency: string | null }) => !t.currency || CURRENCIES.includes(t.currency);
       const usable = found.filter(supported);
@@ -156,11 +183,11 @@ export function ScreenshotImport({ brokers, onSaved, onClose }: { brokers: strin
     <section>
       <div className="section-head"><h2>Add from a screenshot</h2></div>
       <div className="card shot">
-        {shared === undefined ? <p className="muted" role="status">Loading…</p> : !shared ? <p>Screenshot upload isn’t available right now. You can log trades by hand.</p> : <>
+        {shared === undefined ? <p className="muted" role="status">Loading…</p> : !shared ? <p>Reading screenshots is off. You can log trades by hand.</p> : <>
         <label>Screenshot of your filled orders or your holdings
           <input type="file" accept="image/*" disabled={Boolean(busy)} onChange={(e) => { read(e.target.files?.[0]); e.target.value = ""; }} />
         </label>
-        <p className="muted">The picture is sent to Google’s Gemini AI to be read. TradeBook doesn’t keep it, but Google may. Crop out your name and account number first.</p>
+        <p className="muted">The picture is sent to Google’s Gemini AI to be read. TradeBook deletes it once it’s been read, but Google may keep it. Crop out your name and account number first.</p>
         <p className="muted">There’s a daily limit on screenshots.</p>
         </>}
         <p role="status">{busy || saved}</p>
