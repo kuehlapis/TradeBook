@@ -23,7 +23,7 @@ Live site: https://portfolio-tracker-oy4c.onrender.com
 ## What it does
 
 - **Portfolio:** your holdings for each broker, with live prices, profit for the day and overall, and fees. USD and SGD are never added together.
-- **Trades in three ways:** type them in, add a holding at its average cost, or upload a screenshot from your broker's app. Google's Gemini reads the screenshot, and you check every line before it's saved. Duplicate trades are spotted.
+- **Trades in three ways:** type them in, add a holding at its average cost, or upload screenshots or PDFs from your broker. Google's Gemini reads them, and you check every line before it's saved. Duplicate trades are spotted.
 - **History you can trust:** trades are never overwritten. A correction or deletion is saved as a new record, so the past can always be replayed.
 - **Dividends:** received and expected, with an estimate of the next one.
 - **Markets:** a watchlist with small charts, the market mood from the VIX, and search that copes with typos.
@@ -43,7 +43,7 @@ Live site: https://portfolio-tracker-oy4c.onrender.com
 | Database | PostgreSQL (Neon), with `pg_trgm` for typo search |
 | Cache | Redis, for prices, charts and news |
 | Market data | Yahoo Finance through `yfinance`, including its live price stream |
-| Screenshot reading | Google Gemini |
+| Screenshot and PDF reading | Google Gemini |
 | Hosting | Docker on Render (free plan) |
 | Checks | pytest, Hypothesis, ruff, mypy and GitHub Actions |
 
@@ -69,12 +69,12 @@ Database migrations run automatically when the app starts.
 | `PT_DATABASE_URL` / `PT_DB_PASSWORD` | Yes | The Postgres database |
 | `PT_HTTPS_ONLY` | Yes | `1` on the live site, so the cookie is sent only over HTTPS |
 | `PT_REDIS_URL` | No | Shares cached prices, charts and news between restarts. Without it, the app caches in its own memory |
-| `GEMINI_API_KEY` | No | Reads screenshots, up to a daily limit. Without it, screenshot upload is off. Use a paid-plan key: on the free plan Google's staff may read what is sent |
-| `PT_AZURE_FUNCTION_URL` / `PT_AZURE_FUNCTION_KEY` | No | Reads screenshots in the background with an [Azure Function](https://github.com/kuehlapis/azure-practice). The URL ends in `/api`. Needs `GEMINI_API_KEY` too. Without them, the app reads screenshots itself |
+| `GEMINI_API_KEY` | No | Reads screenshots and PDFs, up to a daily limit. Without it, upload is off. Use a paid-plan key: on the free plan Google's staff may read what is sent |
+| `PT_AZURE_FUNCTION_URL` / `PT_AZURE_FUNCTION_KEY` | No | Reads screenshots and PDFs in the background with an [Azure Function](https://github.com/kuehlapis/azure-practice). The URL ends in `/api`. Needs `GEMINI_API_KEY` too. Without them, the app reads them itself |
 | `LOGO_API_KEY` | No | Company logos. Use Logo.dev's publishable key (`pk_...`), because browsers can see it |
 | `TELEGRAM_KEY` | No | Turns on the Telegram bot. Use a different bot on your computer from the one on the live site |
 
-The prompt and the models for reading screenshots are in `backend/src/portfolio_tracker/prompt.yml`.
+The prompt and the models for reading screenshots and PDFs are in `backend/src/portfolio_tracker/prompt.yml`.
 
 ## Develop
 

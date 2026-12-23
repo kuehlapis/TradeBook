@@ -222,6 +222,9 @@ def create_app(
             return
         await socket.accept()
         queue = await hub.join(wanted)
+        if queue is None:
+            await socket.close(code=1013)  # try again later. The page still refreshes its prices without this
+            return
         try:
             while True:
                 await socket.send_json(await queue.get())
@@ -494,24 +497,28 @@ def create_app(
         """Returns the trades and positions found. It does not save them: the user checks them first."""
         if not site_key:
             raise HTTPException(404, "Reading screenshots is off")
-        jpeg = file.file.read(MAX_SCREENSHOT_BYTES + 1)
-        if len(jpeg) > MAX_SCREENSHOT_BYTES:
-            raise HTTPException(413, "That image is too large")
+        upload = file.file.read(MAX_SCREENSHOT_BYTES + 1)
+        if len(upload) > MAX_SCREENSHOT_BYTES:
+            raise HTTPException(413, "That file is too large")
         # The website turns every image into a JPEG before sending it. Checking both ends turns away
         # other files renamed .jpg and pictures cut off on the way.
-        if not (jpeg.startswith(b"\xff\xd8\xff") and jpeg.endswith(b"\xff\xd9")):
-            raise HTTPException(422, "That file isn't a complete JPEG image")
+        jpeg = upload.startswith(b"\xff\xd8\xff") and upload.endswith(b"\xff\xd9")
+        pdf = upload.startswith(b"%PDF-") and b"%%EOF" in upload[-1024:]  # a few bytes may follow the end marker
+        if not (jpeg or pdf):
+            raise HTTPException(422, "That file isn't a complete JPEG image or PDF")
         count_site_read(user_id)
         try:
-            return read_picture(jpeg, site_key)
+            return read_picture(upload, site_key)
         except screenshots.ReadError as e:
             raise HTTPException(502, str(e)) from e
+
+    def trade_rows(events: list[db.Event]) -> list[dict[str, Any]]:
+        return [_trade_out(e) for e in reversed(events) if isinstance(e, Trade)]
 
     @app.get("/api/trades")
     def list_trades(user_id: User) -> list[dict[str, Any]]:
         with engine.connect() as conn:
-            events = db.load(conn, user_id)
-        return [_trade_out(e) for e in reversed(events) if isinstance(e, Trade)]
+            return trade_rows(db.load(conn, user_id))
 
     def check_traded(symbol: str, user_id: int) -> None:
         with engine.connect() as conn:
@@ -539,9 +546,19 @@ def create_app(
             events = db.load(conn, user_id)
         return measure(events, get_histories({e.symbol for e in events}))
 
+    @app.get("/api/portfolio")
+    def portfolio(user_id: User) -> dict[str, Any]:
+        """Everything the portfolio page shows, from one read of the user's trades."""
+        with engine.connect() as conn:
+            events = db.load(conn, user_id)
+        held = measure(events, get_histories({e.symbol for e in events}))
+        return {"positions": position_rows(held), "dividends": dividend_rows(held), "trades": trade_rows(events)}
+
     @app.get("/api/positions")
     def positions(user_id: User) -> list[dict[str, Any]]:
-        held = holdings(user_id)
+        return position_rows(holdings(user_id))
+
+    def position_rows(held: list[Holding]) -> list[dict[str, Any]]:
         marks = get_prices({h.position.symbol for h in held if h.position.quantity != 0})
         out = []
         for h in held:
@@ -573,6 +590,9 @@ def create_app(
 
     @app.get("/api/dividends")
     def dividends(user_id: User) -> list[dict[str, Any]]:
+        return dividend_rows(holdings(user_id))
+
+    def dividend_rows(held: list[Holding]) -> list[dict[str, Any]]:
         rows = [
             {
                 "account": h.position.account,
@@ -586,7 +606,7 @@ def create_app(
                 "upcoming": p.upcoming,
                 "guessed": p.guessed,
             }
-            for h in holdings(user_id)
+            for h in held
             for p in h.payments
         ]
         return sorted(rows, key=lambda r: r["ex_date"], reverse=True)

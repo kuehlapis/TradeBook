@@ -179,6 +179,8 @@ def set_password(conn: Connection, user_id: int, password_hash: str, must_change
 
 def count_screenshot_read(conn: Connection, user_id: int) -> tuple[int, int]:
     """Records one read, then returns how many this user and the whole site made in the last 24 hours, this one included."""
+    # One at a time: files uploaded together would not see each other in the count. -1: user ids are locked elsewhere.
+    conn.execute(select(func.pg_advisory_xact_lock(-1)))
     conn.execute(insert(screenshot_reads).values(user_id=user_id))
     mine = func.count().filter(screenshot_reads.c.user_id == user_id)
     recent = screenshot_reads.c.created_at > func.now() - timedelta(days=1)

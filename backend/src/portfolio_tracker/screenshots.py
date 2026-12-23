@@ -1,4 +1,4 @@
-"""Reads a broker screenshot with Google's Gemini, which calls the tools below to hand over what it found.
+"""Reads a broker screenshot or PDF with Google's Gemini, which calls the tools below to hand over what it found.
 
 The tools only collect trades and positions. None of them can save: AI can misread a figure,
 and the picture itself may contain text meant to mislead it. So the user checks everything first.
@@ -22,7 +22,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 
 from portfolio_tracker import market
 
-MAX_LINES = 50
+MAX_LINES = 200  # a PDF can have many pages
 MAX_ROUNDS = 6
 MAX_PROBLEMS = 10
 MAX_LOOKUPS = 10  # each one is a market search, and a misled model could ask for hundreds in one reply
@@ -291,14 +291,14 @@ def _ask(client: Any, model: str, history: list[Any], seconds: float) -> Any:
         raise ReadError("The screenshot reader isn't available right now. Please try again later.") from e
 
 
-def read_screenshot(jpeg: bytes, key: str, client: Any = None) -> dict[str, Any]:
+def read_screenshot(upload: bytes, key: str, client: Any = None) -> dict[str, Any]:
     # One attempt each: the fallback is the retry.
     once = types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1))
     client = client or genai.Client(api_key=key, http_options=once)
     failed = ReadError()
     for model in SETTINGS.models:
         try:
-            return _read(client, model, jpeg)  # from the start: one model can't continue another's conversation
+            return _read(client, model, upload)  # from the start: one model can't continue another's conversation
         except KeyRefused:
             raise  # the other models would refuse it too
         except ReadError as e:
@@ -306,9 +306,10 @@ def read_screenshot(jpeg: bytes, key: str, client: Any = None) -> dict[str, Any]
     raise failed
 
 
-def _read(client: Any, model: Model, jpeg: bytes) -> dict[str, Any]:
-    picture = {"type": "image", "data": base64.b64encode(jpeg).decode(), "mime_type": "image/jpeg"}
-    history: list[Any] = [{"type": "user_input", "content": [picture, {"type": "text", "text": SETTINGS.prompt}]}]
+def _read(client: Any, model: Model, upload: bytes) -> dict[str, Any]:
+    kind, mime = ("document", "application/pdf") if upload.startswith(b"%PDF-") else ("image", "image/jpeg")
+    content = {"type": kind, "data": base64.b64encode(upload).decode(), "mime_type": mime}
+    history: list[Any] = [{"type": "user_input", "content": [content, {"type": "text", "text": SETTINGS.prompt}]}]
     found = Found()
     deadline = time.monotonic() + model.seconds
     for _ in range(MAX_ROUNDS):
@@ -332,4 +333,4 @@ def _read(client: Any, model: Model, jpeg: bytes) -> dict[str, Any]:
             return found.result()
     if found.asked or found.problems:  # what it has so far is worth showing
         return found.result()
-    raise ReadError("That screenshot couldn't be read. Try a clearer one, or one with fewer lines.")
+    raise ReadError("That file couldn't be read. Try a clearer one, or one with fewer lines.")

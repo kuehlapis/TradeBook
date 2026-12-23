@@ -14,6 +14,7 @@ export type TradeRow = {
   id: string; ts: string; account: string; symbol: string; side: "BUY" | "SELL";
   quantity: string; price: string; fee: string; currency: string; notes: string;
 };
+export type Portfolio = { positions: Position[]; dividends: Dividend[]; trades: TradeRow[] };
 export type Entry = { id: number; created_at: string; symbol: string; trade_id: string | null; note: string };
 // What the screenshot reader found. null = it could not tell.
 export type ReadTrade = Record<"symbol" | "quantity" | "price" | "amount" | "fee" | "currency" | "date" | "time" | "zone" | "at", string | null> & { side: "BUY" | "SELL" | null };

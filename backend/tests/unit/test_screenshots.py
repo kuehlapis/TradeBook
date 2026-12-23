@@ -204,3 +204,14 @@ def test_lookups_stop_after_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     gemini = Gemini(many, [call("add_trades", broker=None, trades=[TRADE])])
     assert read_screenshot(b"jpeg", "key", gemini)["trades"] == [READ]
     assert len(searched) == screenshots.MAX_LOOKUPS
+
+
+@pytest.mark.parametrize(
+    ("upload", "kind", "mime"),
+    [(b"\xff\xd8\xff", "image", "image/jpeg"), (b"%PDF-1.7", "document", "application/pdf")],
+)
+def test_gemini_is_told_what_kind_of_file_it_gets(upload: bytes, kind: str, mime: str) -> None:
+    gemini = Gemini([])
+    read_screenshot(upload, "key", gemini)
+    sent = gemini.sent[0]["input"][0]["content"][0]
+    assert (sent["type"], sent["mime_type"]) == (kind, mime)

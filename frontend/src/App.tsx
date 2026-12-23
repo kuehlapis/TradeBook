@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { Logo, LogoCredit } from "./Logo";
 import { Telegram } from "./Telegram";
-import { api, useLive, useLoad, ApiError, type Dividend, type Entry, type Position, type TradeRow, type User } from "./api";
+import { api, useLive, useLoad, ApiError, type Dividend, type Entry, type Portfolio as PortfolioData, type Position, type TradeRow, type User } from "./api";
 import { money, num, signed, tone } from "./format";
 import dusk from "./assets/dusk.jpg";
 import { Journal, tradeJournal } from "./Journal";
@@ -313,8 +313,7 @@ function Portfolio({ history, onExpired }: { history: boolean; onExpired: () => 
   // Every 30 seconds also catches trades added in another tab.
   const { data, error, reload: refresh } = useLoad("portfolio", async () => {
     try {
-      const [positions, dividends, trades] = await Promise.all([api<Position[]>("/positions"), api<Dividend[]>("/dividends"), api<TradeRow[]>("/trades")]);
-      return { positions, dividends, trades, at: new Date() };
+      return { ...(await api<PortfolioData>("/portfolio")), at: new Date() };
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) onExpired();
       throw e;
@@ -344,7 +343,7 @@ function Portfolio({ history, onExpired }: { history: boolean; onExpired: () => 
       <div className="title">
         <h1>Portfolio</h1>
         <div className="join">
-          <button className="secondary" onClick={() => { setUpload(canRead()); setNotice(""); }}>Upload screenshot</button>
+          <button className="secondary" onClick={() => { setUpload(canRead()); setNotice(""); }}>Upload screenshots or PDFs</button>
           <button onClick={log}>Log trade</button>
         </div>
       </div>

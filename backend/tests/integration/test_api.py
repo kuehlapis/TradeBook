@@ -1,6 +1,7 @@
 import dataclasses
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal as D
 from pathlib import Path
@@ -88,6 +89,7 @@ def buy(client: TestClient, symbol: str = "AAPL", qty: str = "10", price: str = 
 def test_requires_login(app: Any) -> None:
     c = client(app)
     assert c.get("/api/positions").status_code == 401
+    assert c.get("/api/portfolio").status_code == 401
     assert buy(c).status_code == 401
     assert c.get("/api/market").json() == {"indices": [], "news": []}  # the home page is public
 
@@ -190,7 +192,10 @@ def test_screenshot_is_read_and_nothing_is_saved(pg_url: str, monkeypatch: pytes
     c.post("/api/auth/register", json={"email": new_email("sam"), "password": "long enough"})
     assert c.post("/api/screenshots", files={"file": ("s.svg", b"<svg>")}).status_code == 422
     assert c.post("/api/screenshots", files={"file": ("s.jpg", b"\xff\xd8\xff cut off")}).status_code == 422
+    assert c.post("/api/screenshots", files={"file": ("s.pdf", b"%PDF-1.7 cut off")}).status_code == 422
     assert keys == []
+    assert c.post("/api/screenshots", files={"file": ("s.pdf", b"%PDF-1.7 rest\n%%EOF\n")}).json() == found
+    keys.clear()
     assert c.post("/api/screenshots", files=jpeg).json() == found
     assert keys == ["the-sites-key"]
     assert c.get("/api/trades").json() == []  # the user confirms first
@@ -246,6 +251,18 @@ def test_azure_being_down_is_a_plain_message(
     for answer in (c.post("/api/screenshots/uploads"), c.get(f"/api/screenshots/{'a' * 32}")):
         assert (answer.status_code, "available" in answer.json()["detail"]) == (502, True)
     assert "TimeoutError" in caplog.text and "secret-host" not in caplog.text
+
+
+def test_files_uploaded_together_cannot_pass_the_limit(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "the-sites-key")
+    monkeypatch.setattr(api, "MAX_READS_PER_USER", 2)
+    monkeypatch.setattr(api, "MAX_READS_PER_SITE", 10**6)
+    c = client(create_app(pg_url, "test-secret", read_picture=lambda upload, key: {}))
+    c.post("/api/auth/register", json={"email": new_email("zed"), "password": "long enough"})
+    pdf = {"file": ("s.pdf", b"%PDF-1.7 rest %%EOF")}
+    with ThreadPoolExecutor(8) as pool:
+        codes = list(pool.map(lambda _: c.post("/api/screenshots", files=pdf).status_code, range(8)))
+    assert sorted(codes) == [200] * 2 + [429] * 6
 
 
 def test_screenshot_reads_are_limited(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -343,7 +360,10 @@ def test_day_year_and_dividends(login: Callable[[str], TestClient]) -> None:
     assert (D(p["dividends"]), D(p["ytd"]), D(p["net_pnl"])) == (5, 105, 204)
     rows = c.get("/api/dividends").json()
     assert [(r["ex_date"], D(r["amount"]), r["upcoming"]) for r in rows] == [("2027-03-12", 5, True), ("2026-06-12", 5, False)]
+    everything = {"positions": [p], "dividends": rows, "trades": c.get("/api/trades").json()}
+    assert c.get("/api/portfolio").json() == everything
     assert login("vic").get("/api/dividends").json() == []
+    assert login("vic").get("/api/portfolio").json() == {"positions": [], "dividends": [], "trades": []}
 
 
 def test_watchlist_is_saved_private_and_limited(

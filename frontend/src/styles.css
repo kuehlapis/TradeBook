@@ -112,7 +112,9 @@ html:has(dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .shot p { margin: 0; }
 .shot input[type="file"] { padding: var(--space-sm) 12px; }
 .review { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--space-lg); width: 100%; align-items: start; }
-.review img { position: sticky; top: 56px; width: 100%; max-height: 85vh; object-fit: contain; object-position: top; border-radius: var(--radius-inner); }
+.review:not(:has(.previews img)) { grid-template-columns: minmax(0, 1fr); } /* PDFs open in their own tab */
+.previews { position: sticky; top: 56px; display: grid; gap: var(--space-md); max-height: 85vh; overflow-y: auto; overflow-wrap: anywhere; }
+.previews img { width: 100%; max-height: 85vh; object-fit: contain; object-position: top; border-radius: var(--radius-inner); }
 .review h3 { margin: 0 0 var(--space-sm); font-size: var(--text-md); }
 .review div + div > h3 { margin-top: var(--space-lg); }
 .review ul { margin: 0; padding: 0; list-style: none; }
@@ -352,7 +354,8 @@ p.note { margin-top: var(--space-md); }
   .card.terminal { padding-inline: 0; }
   .entry { grid-template-columns: minmax(0, 1fr); }
   .review { grid-template-columns: minmax(0, 1fr); }
-  .review img { position: static; max-height: 50vh; }
+  .previews { position: static; max-height: 50vh; }
+  .previews img { max-height: 50vh; }
   .review li { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .summary > div { padding-inline: var(--space-md); }
   .summary dd { font-size: var(--text-md); }
