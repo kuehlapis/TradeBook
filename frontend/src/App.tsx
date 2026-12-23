@@ -26,6 +26,7 @@ type Page = keyof typeof PAGES;
 const HISTORY = "#/portfolio/history"; // a tab of the portfolio page
 const SETTINGS = "#/profile/settings"; // a tab of the profile page. It opens on Telegram
 const PASSWORD = "#/profile/settings/password";
+const REVIEW = "#/review/"; // followed by the id of a file sent to the Telegram bot, which links here
 const TRADE_JOURNAL = tradeJournal(""); // followed by a trade's id
 
 function onHash(notify: () => void) {
@@ -50,6 +51,7 @@ export default function App() {
   const hash = useSyncExternalStore(onHash, () => window.location.hash);
 
   const open = detailIn(hash);
+  const review = hash.startsWith(REVIEW) ? hash.slice(REVIEW.length) : null;
   const detail = open && (user || !open.stock) && (
     <Suspense fallback={<p className="muted" role="status">Loading…</p>}><MarketDetail key={hash} {...open} signedIn={!!user} /></Suspense>
   );
@@ -60,7 +62,7 @@ export default function App() {
 
   if (user === undefined) return <main className="center muted" role="status">Loading…</main>;
   if (user === null) {
-    const form = hash === "#/sign-in" ? "login" : hash === "#/get-started" ? "register" : null;
+    const form = hash === "#/sign-in" || review ? "login" : hash === "#/get-started" ? "register" : null;
     return (
       <>
         <header className={detail ? "bar" : "bar over"}>
@@ -74,7 +76,7 @@ export default function App() {
         </header>
         {form ? (
           // key: switching between the two starts with an empty form
-          <SignIn key={form} mode={form} onSignedIn={(u) => { window.location.hash = "#/"; setUser(u); }} />
+          <SignIn key={form} mode={form} onSignedIn={(u) => { if (!review) window.location.hash = "#/"; setUser(u); }} />
         ) : detail ? (
           <main className="wrap">{detail}</main>
         ) : (
@@ -102,7 +104,7 @@ export default function App() {
       </main>
     );
 
-  const page: Page = hash in PAGES && (hash !== "#/admin" || user.is_admin) ? (hash as Page) : open?.stock || hash === HISTORY ? "#/portfolio" : hash.startsWith(TRADE_JOURNAL) ? "#/journal" : hash.startsWith(SETTINGS) ? "#/profile" : "#/";
+  const page: Page = hash in PAGES && (hash !== "#/admin" || user.is_admin) ? (hash as Page) : open?.stock || hash === HISTORY || review ? "#/portfolio" : hash.startsWith(TRADE_JOURNAL) ? "#/journal" : hash.startsWith(SETTINGS) ? "#/profile" : "#/";
   const pages = (Object.keys(PAGES) as Page[]).filter((p) => p !== "#/admin" || user.is_admin);
   return (
     <>
@@ -121,7 +123,7 @@ export default function App() {
       <main className="wrap">
         {detail}
         {!detail && page === "#/" && <Markets news={hash === NEWS} />}
-        {!detail && page === "#/portfolio" && <Portfolio history={hash === HISTORY} onExpired={signOut} />}
+        {!detail && page === "#/portfolio" && <Portfolio history={hash === HISTORY} review={review} onExpired={signOut} />}
         {page === "#/journal" && <Journal tradeId={hash.startsWith(TRADE_JOURNAL) ? decodeURIComponent(hash.slice(TRADE_JOURNAL.length)) : null} />}
         {page === "#/profile" && <Profile user={user} hash={hash} onUser={setUser} onSignOut={signOut} />}
         {page === "#/admin" && <Admin />}
@@ -304,7 +306,7 @@ function Profile({ user, hash, onUser, onSignOut }: { user: User; hash: string; 
   );
 }
 
-function Portfolio({ history, onExpired }: { history: boolean; onExpired: () => void }) {
+function Portfolio({ history, review, onExpired }: { history: boolean; review: string | null; onExpired: () => void }) {
   const [logging, setLogging] = useState(false);
   const [upload, setUpload] = useState<Promise<boolean> | null>(null); // set while the screenshot upload is open
   const [notice, setNotice] = useState("");
@@ -349,7 +351,9 @@ function Portfolio({ history, onExpired }: { history: boolean; onExpired: () => 
       </div>
       {logging && <TradeForm positions={data?.positions ?? []} brokers={brokers} onSaved={(message) => { setLogging(false); setNotice(message); refresh(); }} onClose={() => setLogging(false)} />}
       <p className="notice" role="status">{notice}</p>
-      {upload && <ScreenshotImport ready={upload} brokers={brokers} onSaved={refresh} onClose={() => setUpload(null)} />}
+      {(upload || review) && (
+        <ScreenshotImport key={review} ready={upload} sentId={review} brokers={brokers} onSaved={refresh} onClose={() => { setUpload(null); if (window.location.hash.startsWith(REVIEW)) window.location.hash = "#/portfolio"; }} />
+      )}
 
       {error && (
         <section className="state" role="alert">

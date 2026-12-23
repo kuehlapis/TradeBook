@@ -31,7 +31,7 @@ Live site: https://portfolio-tracker-oy4c.onrender.com
 - **Live prices:** pushed to the page over a WebSocket as they change.
 - **News and discussion:** headlines about your stocks, Bluesky posts, and links to Stocktwits and Reddit.
 - **Journal:** save a picture of a chart with a note, linked to one of your trades.
-- **Telegram bot (read-only):** `/portfolio`, `/price`, `/dividends` and `/news` from your phone.
+- **Telegram bot:** `/portfolio`, `/price`, `/dividends` and `/news`, with buttons to pick, search for or add a company, from your phone. It can't change your trades. Send `/upload`, then a screenshot or PDF of your trades, and it answers with a link to check and save them on the website (needs the Azure Function).
 - **Company logos** from Logo.dev.
 
 ## How it's built

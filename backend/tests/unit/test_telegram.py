@@ -1,6 +1,7 @@
 from datetime import date
 from decimal import Decimal as D
 from email.message import Message
+from io import BytesIO
 from typing import Any
 from urllib.error import HTTPError
 
@@ -49,6 +50,53 @@ def test_groups_are_ignored() -> None:
     assert telegram.read({"edited_message": {}}) is None
 
 
+def test_files_are_passed_on_and_photos_in_their_largest_size() -> None:
+    chat = {"id": 1, "type": "private"}
+    pdf = {"file_id": "f", "mime_type": "application/pdf"}
+    assert telegram.read({"message": {"chat": chat, "document": pdf}}) == (1, "", pdf)
+    assert telegram.read({"message": {"chat": chat, "photo": [{"file_id": "s"}, {"file_id": "l"}]}}) == (
+        1,
+        "",
+        {"file_id": "l", "mime_type": "image/jpeg"},
+    )
+    assert telegram.read({"message": {"chat": chat, "document": pdf, "caption": "/upload"}}) == (1, "/upload", pdf)
+    assert telegram.read({"message": {"chat": chat, "sticker": {}}}) is None
+    assert telegram.read({"message": {"chat": {"id": 1, "type": "group"}, "document": pdf}}) is None
+
+
+def test_buttons_and_replies_to_the_search_question_become_commands() -> None:
+    chat = {"id": 1, "type": "private"}
+    asked = {"text": telegram.ASK}
+    press = {"id": "9", "data": "/news KO", "message": {"chat": chat, "text": "old answer"}}
+    assert telegram.read({"callback_query": press}) == (1, "/news KO", None)
+    assert telegram.read({"callback_query": {**press, "message": {"chat": {"id": 1, "type": "group"}}}}) is None
+    assert telegram.read({"message": {"chat": chat, "text": "tesla", "reply_to_message": asked}}) == (1, "/find tesla", None)
+    assert telegram.read({"message": {"chat": chat, "text": "/news", "reply_to_message": asked}}) == (1, "/news", None)
+
+
+def test_buttons_stay_within_telegrams_limits() -> None:
+    many = [{"symbol": f"{i:030}", "name": "N" * 90} for i in range(200)]
+    rows = telegram.news_buttons(many, [m["symbol"] for m in many[:5]])["inline_keyboard"]
+    keys = [key for row in rows for key in row]
+    assert len(keys) <= 100 and all(len(row) <= 2 for row in rows)
+    assert all(len(key["callback_data"].encode()) <= 64 for key in keys)
+
+
+def test_a_press_is_answered_even_if_the_spinner_cannot_be_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(telegram, "call", lambda *a, **k: (_ for _ in ()).throw(TimeoutError()))
+    press = {"id": "9", "data": "/find", "message": {"chat": {"id": 1, "type": "private"}}}
+    sent = telegram.Bot("t", lambda chat, text, file: telegram.ask_company()).answer({"callback_query": press})
+    assert sent and (sent["text"], sent["reply_markup"]["force_reply"]) == (telegram.ASK, True)
+
+
+def test_a_download_stops_just_past_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(telegram, "call", lambda token, method, **params: {"file_path": f"docs/{params['file_id']}.pdf"})
+    monkeypatch.setattr(telegram, "urlopen", lambda url, timeout: asked.append(url) or BytesIO(b"123456789"))
+    assert telegram.download("t", {"file_id": "f"}, 4) == b"12345"
+    assert asked == ["https://api.telegram.org/file/bott/docs/f.pdf"]
+
+
 def test_polling_answers_then_stops_when_another_copy_has_the_bot(monkeypatch: pytest.MonkeyPatch) -> None:
     sent, offsets = [], []
 
@@ -62,7 +110,7 @@ def test_polling_answers_then_stops_when_another_copy_has_the_bot(monkeypatch: p
         return [{"update_id": 7, "message": {"chat": {"id": 5, "type": "private"}, "text": "hi"}}]
 
     monkeypatch.setattr(telegram, "call", call)
-    telegram.Bot("t", lambda chat, text: f"{chat} said {text}")._poll()
+    telegram.Bot("t", lambda chat, text, file: f"{chat} said {text}")._poll()
     assert (sent, offsets) == ([(5, "5 said hi")], [0, 8])
 
 
@@ -77,5 +125,5 @@ def test_set_up_is_tried_again_after_a_network_failure(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(telegram, "call", call)
     monkeypatch.setattr(telegram.time, "sleep", lambda seconds: None)
-    telegram.Bot("t", lambda chat, text: "")._run("https://site.example", "secret")
+    telegram.Bot("t", lambda chat, text, file: "")._run("https://site.example", "secret")
     assert done == ["setMyCommands", "setWebhook"]

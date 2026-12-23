@@ -658,6 +658,40 @@ def test_telegram_connects_once_and_shows_only_that_users_portfolio(pg_url: str,
         api.market, "get_quotes", lambda s: [{"symbol": s[0], "name": "Coca-Cola", "points": [{"close": 50.0}, {"close": 51.0}]}]
     )
     assert say("/price ko").startswith("Coca-Cola KO: 51.00 (+2.00%")
+
+    def headlines(symbols: list[str]) -> list[dict[str, Any]]:
+        return [{"title": f"About {s}", "url": f"https://news/{s}", "symbols": [s]} for s in symbols if s != "QUIET"]
+
+    names = {"apple": "AAPL", "coca cola": "KO", "quiet": "QUIET"}
+    monkeypatch.setattr(api.market, "get_news", headlines)
+    monkeypatch.setattr(api.market, "list_common", lambda: {"MSFT": "Microsoft"})
+    monkeypatch.setattr(api.market, "search", lambda q: [{"symbol": names[q], "name": q}] if q in names else [])
+    assert say("/news").startswith("Your stocks in the news:\n\nAbout KO")
+    assert say("/news ko") == "News about KO:\n\nAbout KO\nhttps://news/KO"  # their own: no search
+    assert say("/news apple, coca cola").startswith("News about AAPL, KO:")
+    assert say("/news general").startswith("All news:") and "About ^GSPC" in say("/news general")
+
+    def press(command: str) -> tuple[str, list[str]]:
+        body = {"callback_query": {"id": "1", "data": command, "message": {"chat": {"id": chat, "type": "private"}}}}
+        headers = {"X-Telegram-Bot-Api-Secret-Token": secret}
+        sent = client(site).post("/api/telegram/webhook", json=body, headers=headers).json()
+        rows = sent.get("reply_markup", {}).get("inline_keyboard", [])
+        return sent["text"], [key["callback_data"] for row in rows for key in row]
+
+    menu = ["/news KO", "/news general", "/find"]
+    assert press("/news")[1] == menu
+    assert press("/find") == (api.telegram.ASK, [])
+    assert press("/find apple") == ("Which one?", ["/news AAPL"])
+    names["AAPL"] = "AAPL"
+    shown, keys = press("/news AAPL")
+    assert shown.startswith("News about AAPL:") and keys == ["/watch AAPL", *menu]
+    added, keys = press("/watch AAPL")
+    assert added == "Added AAPL to your watchlist." and "/news AAPL" in keys and "/watch AAPL" not in press("/news AAPL")[1]
+    assert "AAPL" in ada.get("/api/watchlist").json()["symbols"]
+    monkeypatch.setattr(api, "MAX_WATCHED", 1)
+    assert "up to 1" in press("/watch MSFT")[0]
+    monkeypatch.setattr(api, "MAX_WATCHED", 30)
+    assert "no headlines" in say("/news quiet") and "couldn't find zzzzqq" in say("/news apple, zzzzqq")
     monkeypatch.setattr(api.market, "search", lambda q: 1 / 0)
     assert "went wrong" in say("/price ko")
 
@@ -674,6 +708,63 @@ def test_telegram_connects_once_and_shows_only_that_users_portfolio(pg_url: str,
     code = bob.post("/api/telegram").json()["url"].partition("=")[2]
     say(f"/start {code}")
     assert "Disconnected" in say("/disconnect") and "isn't connected" in say("/portfolio")
+
+
+def test_a_file_sent_to_the_bot_is_read_for_its_owner_and_nothing_is_saved(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {
+        "good": b"%PDF-1.7 rest %%EOF",
+        "cut": b"%PDF-1.7",
+        "photo": b"\xff\xd8\xff\xff\xd9",
+        "big": b"%PDF-" + b"x" * 40 + b"%%EOF",
+    }
+    uploaded: list[tuple[str, bytes]] = []
+    secrets: list[str] = []
+    monkeypatch.setenv("TELEGRAM_KEY", "token")
+    monkeypatch.setenv("GEMINI_API_KEY", "the-sites-key")
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://site.example")
+    monkeypatch.setattr(api, "MAX_READS_PER_USER", 1)
+    monkeypatch.setattr(api, "MAX_READS_PER_SITE", 10**6)
+    monkeypatch.setattr(api, "MAX_SCREENSHOT_BYTES", 30)
+    monkeypatch.setattr(api.telegram, "call", lambda token, method, **params: {"username": "tradebook_bot"})
+    monkeypatch.setattr(api.telegram.Bot, "start", lambda self, webhook, secret: secrets.append(secret))
+    monkeypatch.setattr(api.telegram, "download", lambda token, file, limit: files[file["file_id"]])
+    monkeypatch.setattr(api.azure_jobs, "enabled", lambda: True)
+    monkeypatch.setattr(api.azure_jobs, "upload_link", lambda user_id: {"id": "a" * 32, "url": f"https://blob/{user_id}"})
+    monkeypatch.setattr(api.azure_jobs, "upload", lambda url, data: uploaded.append((url, data)))
+    c = client(create_app(pg_url, "test-secret"))
+    me = c.post("/api/auth/register", json={"email": new_email("pdf"), "password": "long enough"}).json()["id"]
+    chat = uuid.uuid4().int % 10**12
+
+    def say(**message: Any) -> str:
+        body = {"update_id": 1, "message": {"chat": {"id": chat, "type": "private"}, **message}}
+        headers = {"X-Telegram-Bot-Api-Secret-Token": secrets[0]}
+        return str(c.post("/api/telegram/webhook", json=body, headers=headers).json()["text"])
+
+    def send(name: str, **about: Any) -> str:
+        return say(document={"file_id": name, "mime_type": "application/pdf", **about})
+
+    assert "isn't connected" in send("good")
+    say(text=f"/start {c.post('/api/telegram').json()['url'].partition('=')[2]}")
+    assert say(document={"file_id": "good", "mime_type": "application/pdf"}) == api.telegram.UPLOAD_FIRST
+    assert say(text="/upload") == api.telegram.UPLOAD
+    assert "as a photo" in send("good", mime_type="image/png")
+    assert "too large" in send("good", file_size=31) and "too large" in send("big")
+    assert "complete picture or PDF" in send("cut")
+    assert uploaded == []  # and none of these used up the one read allowed
+    assert f"https://site.example/#/review/{'a' * 32}" in say(
+        document={"file_id": "good", "mime_type": "application/pdf"}, caption="/disconnect"
+    )
+    assert uploaded == [(f"https://blob/{me}", files["good"])]
+    assert "limit" in send("good") and len(uploaded) == 1
+    assert c.get("/api/trades").json() == []
+    monkeypatch.setattr(api, "MAX_READS_PER_USER", 2)
+    assert "/#/review/" in say(photo=[{"file_id": "small"}, {"file_id": "photo"}])
+    assert uploaded[1:] == [(f"https://blob/{me}", files["photo"])]
+    monkeypatch.setattr(api, "UPLOAD_SECONDS", 0)
+    assert send("good") == api.telegram.UPLOAD_FIRST  # too long ago
+    monkeypatch.setattr(api, "UPLOAD_SECONDS", 600)
+    monkeypatch.setattr(api.azure_jobs, "enabled", lambda: False)
+    assert "on the website" in send("good", caption="ignored")
 
 
 def test_the_website_may_only_run_its_own_code(pg_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

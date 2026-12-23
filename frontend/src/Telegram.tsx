@@ -31,13 +31,13 @@ export function Telegram() {
       {!status ? !error && <p className="muted" role="status">Loading…</p>
         : status.connected ? (
           <>
-            <p role="status">Connected. Send /portfolio, /price, /dividends or /news to the TradeBook bot.</p>
+            <p role="status">Connected. Send /portfolio, /price, /dividends or /news to the TradeBook bot. To log trades, send /upload, then a screenshot or PDF of your filled orders or holdings.</p>
             <button type="button" className="secondary" disabled={busy} onClick={() => change("DELETE")}>Disconnect</button>
           </>
         ) : !status.available ? <p>The Telegram bot isn’t set up on this site yet.</p> : (
           <>
-            <p>Ask the TradeBook bot about your portfolio, prices, dividends and news. It can only read: it can’t add or change trades.</p>
-            <p className="muted">What it shows you, including your holdings, passes through Telegram and stays in that chat.</p>
+            <p>Ask the TradeBook bot about your portfolio, prices, dividends and news. You can also send it a screenshot or PDF of your trades, then check and save them here. The bot can add stocks to your watchlist, but it can’t add or change trades.</p>
+            <p className="muted">What it shows you, and any file you send, passes through Telegram and stays in that chat. Files are also sent whole to Google’s Gemini AI to be read, with any personal details in them.</p>
             {url ? (
               <>
                 <a className="button" href={url} target="_blank" rel="noopener noreferrer">Open Telegram</a>

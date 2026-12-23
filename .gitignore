@@ -234,3 +234,4 @@ node_modules/
 backend/tests/*.jpg
 backend/tests/*.jpeg
 backend/tests/*.png
+backend/tests/examples/

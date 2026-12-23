@@ -1,10 +1,11 @@
-"""The read-only Telegram bot: how it talks to Telegram, and how its answers read. Its data comes from api.py."""
+"""The Telegram bot: how it talks to Telegram, and how its answers read. It never changes trades. Its data comes from api.py."""
 
 import json
 import logging
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -15,38 +16,92 @@ logger = logging.getLogger(__name__)
 
 COMMANDS = {
     "portfolio": "What you hold and how it is doing",
+    "upload": "Log trades from a screenshot or PDF",
     "price": "The latest price, such as /price AAPL",
     "dividends": "Your next and latest dividends",
-    "news": "Headlines about your stocks",
+    "news": "Headlines, with buttons to pick a company. Or type /news AAPL, KO",
     "disconnect": "Stop this chat from seeing your portfolio",
 }
-HELP = "\n".join(["What I can show you:", *(f"/{name}: {what}" for name, what in COMMANDS.items())])
-WELCOME = "Connected to TradeBook. Only this chat can see your portfolio, and I can't change anything."
+HELP = "\n".join(["What I can do:", *(f"/{name}: {what}" for name, what in COMMANDS.items())])
+UPLOAD = (
+    "Send me a screenshot or PDF of your filled orders or holdings. I'll have it read, and you check and save the trades on the"
+    " website. Google's Gemini AI reads the whole file, including any personal details in it."
+)
+UPLOAD_FIRST = "To log trades from a file, send /upload first, then the file."
+WELCOME = "Connected to TradeBook. Only this chat can see your portfolio, and I can't change your trades."
 CONNECT = "This chat isn't connected to TradeBook. On the website, open Profile, then Settings, then Telegram."
 MAX_LINES = 40  # Telegram refuses messages over 4096 characters
 RETRY_SECONDS = 30
 WAIT_SECONDS = 50  # how long Telegram holds a request open while there is nothing new
 
-Reply = Callable[[int, str], str]
+File = dict[str, Any]  # what Telegram says about a file: file_id, and maybe mime_type and file_size
+Answer = str | tuple[str, dict[str, Any]]  # the text, and maybe buttons under it
+Reply = Callable[[int, str, File | None], Answer]
+UPDATES = ["message", "callback_query"]  # callback_query: a button was pressed
+ASK = "Which company? Reply with its name or symbol."
+MAX_BUTTONS = 30
 
 
-def call(token: str, method: str, **params: Any) -> Any:
+def call(token: str, method: str, _seconds: float = WAIT_SECONDS + 10, **params: Any) -> Any:
     request = Request(
         f"https://api.telegram.org/bot{token}/{method}", json.dumps(params).encode(), {"Content-Type": "application/json"}
     )
-    with urlopen(request, timeout=WAIT_SECONDS + 10) as answer:
+    with urlopen(request, timeout=_seconds) as answer:
         return json.load(answer)["result"]
 
 
-def read(update: dict[str, Any]) -> tuple[int, str] | None:
-    """The chat and text of a message. Groups are ignored: everyone in one would see the portfolio."""
-    message = update.get("message") or {}
-    chat, text = message.get("chat") or {}, message.get("text")
-    return (chat["id"], text) if chat.get("type") == "private" and text else None
+def download(token: str, file: File, limit: int) -> bytes:
+    """At most one byte over the limit, which is enough to see that a file is too large."""
+    path = call(token, "getFile", file_id=file["file_id"])["file_path"]
+    with urlopen(f"https://api.telegram.org/file/bot{token}/{path}", timeout=20) as answer:
+        found: bytes = answer.read(limit + 1)
+        return found
 
 
-def message(chat_id: int, text: str) -> dict[str, Any]:
-    return {"chat_id": chat_id, "text": text[:4000], "link_preview_options": {"is_disabled": True}}
+def read(update: dict[str, Any]) -> tuple[int, str, File | None] | None:
+    """The chat, text and file of a message. Groups are ignored: everyone in one would see the portfolio."""
+    pressed = update.get("callback_query") or {}
+    message = pressed.get("message") or update.get("message") or {}
+    chat, text = message.get("chat") or {}, message.get("text") or message.get("caption")
+    if pressed:  # each button holds the command it stands for
+        return (chat["id"], pressed["data"], None) if chat.get("type") == "private" and pressed.get("data") else None
+    if text and not text.startswith("/") and (message.get("reply_to_message") or {}).get("text") == ASK:
+        text = f"/find {text}"
+    file = message.get("document")
+    if photo := message.get("photo"):  # the same picture in several sizes, the largest last. Telegram makes them all JPEGs
+        file = {**photo[-1], "mime_type": "image/jpeg"}
+    return (chat["id"], text or "", file) if chat.get("type") == "private" and (text or file) else None
+
+
+def message(chat_id: int, answer: Answer) -> dict[str, Any]:
+    text, markup = (answer, None) if isinstance(answer, str) else answer
+    sent = {"chat_id": chat_id, "text": text[:4000], "link_preview_options": {"is_disabled": True}}
+    return {**sent, "reply_markup": markup} if markup else sent
+
+
+def buttons(*groups: list[tuple[str, str]]) -> dict[str, Any]:
+    """Pairs of label and command, two to a row. Each group starts a new row."""
+    keys = [[{"text": label[:40], "callback_data": command} for label, command in group] for group in groups]
+    return {"inline_keyboard": [group[i : i + 2] for group in keys for i in range(0, len(group), 2)]}
+
+
+def news_buttons(tracked: list[dict[str, str]], new: list[str]) -> dict[str, Any]:
+    """tracked: the user's own stocks. new: ones just shown that they could add."""
+    return buttons(
+        [(f"Add {symbol} to my watchlist", f"/watch {symbol}") for symbol in new],
+        [(t["name"], f"/news {t['symbol']}") for t in tracked[:MAX_BUTTONS]],
+        [("General market", "/news general"), ("Search a company", "/find")],
+    )
+
+
+def ask_company() -> Answer:
+    return ASK, {"force_reply": True, "input_field_placeholder": "Tesla or TSLA"}
+
+
+def matches(found: list[dict[str, str]]) -> Answer:
+    if not found:
+        return "I couldn't find that company. Try its symbol.", buttons([("Search again", "/find")])
+    return "Which one?", buttons(*([(f"{m['name'][:28]} ({m['symbol']})", f"/news {m['symbol']}")] for m in found[:6]))
 
 
 class Bot:
@@ -62,6 +117,16 @@ class Bot:
                 logger.error("Telegram can't be reached, or TELEGRAM_KEY is wrong: %s", type(e).__name__)
         return self._name
 
+    def answer(self, update: dict[str, Any]) -> dict[str, Any] | None:
+        """The message to send back, if any."""
+        found = read(update)
+        if not found:
+            return None
+        if pressed := update.get("callback_query"):
+            with suppress(OSError):  # only stops the button's spinner
+                call(self.token, "answerCallbackQuery", _seconds=5, callback_query_id=pressed["id"])
+        return message(found[0], self.reply(*found))
+
     def start(self, webhook: str | None, secret: str) -> None:
         """With a public address Telegram calls us, which also wakes a sleeping server. Without one, we ask Telegram."""
         threading.Thread(target=self._run, args=(webhook, secret), daemon=True).start()
@@ -76,7 +141,7 @@ class Bot:
         try:
             call(self.token, "setMyCommands", commands=[{"command": c, "description": what} for c, what in COMMANDS.items()])
             if webhook:
-                call(self.token, "setWebhook", url=webhook, secret_token=secret, allowed_updates=["message"])
+                call(self.token, "setWebhook", url=webhook, secret_token=secret, allowed_updates=UPDATES)
             return True
         except Exception as e:  # never log the address: it holds the token
             refused = f" {e.code}, so TELEGRAM_KEY may be wrong" if isinstance(e, HTTPError) else ""
@@ -87,10 +152,10 @@ class Bot:
         after = 0
         while True:
             try:
-                for update in call(self.token, "getUpdates", offset=after, timeout=WAIT_SECONDS, allowed_updates=["message"]):
+                for update in call(self.token, "getUpdates", offset=after, timeout=WAIT_SECONDS, allowed_updates=UPDATES):
                     after = update["update_id"] + 1
-                    if found := read(update):
-                        call(self.token, "sendMessage", **message(found[0], self.reply(*found)))
+                    if answer := self.answer(update):
+                        call(self.token, "sendMessage", **answer)
             except HTTPError as e:
                 if e.code in (401, 404, 409):  # wrong token, or the live site already answers for this bot
                     logger.error("Telegram refused (%s), so the bot is off in this copy of TradeBook", e.code)
@@ -158,7 +223,11 @@ def price(quote: dict[str, Any] | None) -> str:
     return f"{quote['name']} {quote['symbol']}: {last:,.2f}{change}\nPrices can be 15 minutes old or more."
 
 
-def news(stories: list[dict[str, Any]], own: set[str]) -> str:
+def news(stories: list[dict[str, Any]], own: set[str], title: str = "") -> str:
+    """title: what the stories were filtered by. Without one, stories about the user's own stocks come first."""
+    if title:
+        shown = [f"{s['title']}\n{s['url']}" for s in stories[:5]]
+        return "\n\n".join([f"{title}:", *shown]) if shown else f"{title}: no headlines right now."
     mine = [s for s in stories if own & set(s["symbols"])]
     if not stories:
         return "No headlines right now. Try again in a few minutes."

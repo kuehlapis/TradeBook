@@ -65,11 +65,11 @@ export function ScreenshotReview({ read, saved: { held, logged }, brokers, busy,
         <label className="pick"><input type="checkbox" checked={all} onChange={(e) => tickAll(e.target.checked)} />Tick all{clear.length < rows.length && <span className="muted">Lines with a warning are left for you to decide.</span>}</label>
       )}
       <div className="review">
-        <div className="previews" role="group" aria-label="Your files" tabIndex={0}>
+        {read.files.length > 0 && <div className="previews" role="group" aria-label="Your files" tabIndex={0}>
           {read.files.map((f) => (f.pdf
             ? <a key={f.url} href={f.url} target="_blank" rel="noreferrer">Open {f.name} in a new tab</a>
             : <img key={f.url} src={f.url} alt={f.name} />))}
-        </div>
+        </div>}
         <div>
           {(["trade", "position"] as const).filter((kind) => rows.some((r) => r.kind === kind)).map((kind) => (
             <div key={kind}>

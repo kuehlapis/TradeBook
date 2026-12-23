@@ -129,6 +129,9 @@ MAX_READS_PER_USER = 5  # a day
 MAX_READS_PER_SITE = 20  # a day
 MAX_SCREENSHOT_BYTES = 3_500_000
 
+UPLOAD_SECONDS = 10 * 60  # how long after /upload the Telegram bot takes files
+MAX_NEWS_FILTERS = 5  # stocks in one Telegram /news, as each may need a search
+
 # Journal pictures live in the database, and the free one is small.
 MAX_JOURNAL = 100  # per user
 MAX_CHART_BYTES = 500_000
@@ -153,6 +156,8 @@ def create_app(
     if logo_key and not logo_key.startswith("pk_"):  # browsers are given this key, so a secret one must never get through
         logger.error("LOGO_API_KEY is not a publishable key (pk_...), so logos are off")
         logo_key = None
+    bot_token = os.environ.get("TELEGRAM_KEY")  # optional
+    site = os.environ.get("RENDER_EXTERNAL_URL")  # set by Render
     engine: Engine = create_engine(database_url, pool_pre_ping=True)
 
     def load_history(symbol: str) -> dict[str, Any] | None:
@@ -461,6 +466,11 @@ def create_app(
     def screenshot_key(user_id: User) -> dict[str, bool]:
         return {"shared": bool(site_key)}
 
+    def is_complete(data: bytes) -> bool:
+        if data.startswith(b"%PDF-"):
+            return b"%%EOF" in data[-1024:]  # a few bytes may follow the end marker
+        return data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9")
+
     def count_site_read(user_id: int) -> None:
         with engine.connect() as conn, conn.begin() as counting:
             mine, everyone = db.count_screenshot_read(conn, user_id)
@@ -502,9 +512,7 @@ def create_app(
             raise HTTPException(413, "That file is too large")
         # The website turns every image into a JPEG before sending it. Checking both ends turns away
         # other files renamed .jpg and pictures cut off on the way.
-        jpeg = upload.startswith(b"\xff\xd8\xff") and upload.endswith(b"\xff\xd9")
-        pdf = upload.startswith(b"%PDF-") and b"%%EOF" in upload[-1024:]  # a few bytes may follow the end marker
-        if not (jpeg or pdf):
+        if not is_complete(upload):
             raise HTTPException(422, "That file isn't a complete JPEG image or PDF")
         count_site_read(user_id)
         try:
@@ -655,11 +663,14 @@ def create_app(
     @app.get("/api/news")
     def get_news(user_id: User) -> dict[str, Any]:
         """Stories about the user's own symbols and about the general ones. The website filters them."""
+        own = tracked(user_id)
+        symbols = [*(t["symbol"] for t in own), *market.NEWS_SYMBOLS, *market.list_common()]
+        return {"tracked": own, "news": market.get_news(list(dict.fromkeys(symbols)))}
+
+    def tracked(user_id: int) -> list[dict[str, str]]:
         own, _ = followed(user_id)
         names = {q["symbol"]: q["name"] for q in market.get_quotes(own)}
-        stories = market.get_news(list(dict.fromkeys([*own, *market.NEWS_SYMBOLS, *market.list_common()])))
-        tracked = [{"symbol": s, "name": names.get(s, s)} for s in own]
-        return {"tracked": tracked, "news": stories}
+        return [{"symbol": s, "name": names.get(s, s)} for s in own]
 
     @app.put("/api/watchlist/{symbol}")
     def watch(symbol: str, user_id: User) -> dict[str, str]:
@@ -735,7 +746,61 @@ def create_app(
             db.delete_journal(conn, user_id, entry_id)
         return {"status": "ok"}
 
-    def bot_reply(chat_id: int, text: str) -> str:
+    def read_file(user_id: int, file: telegram.File) -> str:
+        """Passes a file from Telegram on to Azure, and answers with the page to check it on. Nothing is saved here."""
+        if not bot_token or not site_key or not azure_jobs.enabled():
+            return "I can't read files right now. Please upload it on the website."
+        if file.get("mime_type") not in ("application/pdf", "image/jpeg"):
+            return "I can only read PDFs and photos. Please send a picture as a photo, not as a file."
+        too_large = "That file is too large. The limit is 3.5 MB."
+        if file.get("file_size", 0) > MAX_SCREENSHOT_BYTES:
+            return too_large
+        data = telegram.download(bot_token, file, MAX_SCREENSHOT_BYTES)
+        if len(data) > MAX_SCREENSHOT_BYTES:
+            return too_large
+        if not is_complete(data):
+            return "That file isn't a complete picture or PDF. Please send it again."
+        try:
+            count_site_read(user_id)
+        except HTTPException as e:
+            return str(e.detail)
+        link = azure_jobs.upload_link(user_id)
+        azure_jobs.upload(link["url"], data)
+        page = f"{site or 'http://localhost:5173'}/#/review/{link['id']}"  # localhost: your own computer, where no site is set
+        return f"I'm reading your file, which can take a minute or two. Check the lines and save them here:\n{page}"
+
+    def find_symbol(words: str, user_id: int) -> str | None:
+        matches = [m["symbol"] for m in search(words, user_id)] if len(words) > 1 else []
+        return words.upper() if words.upper() in matches else next(iter(matches), None)
+
+    def filtered_news(words: str, user_id: int) -> telegram.Answer:
+        """/news general, /news AAPL, /news AAPL KO, or /news apple, coca cola"""
+        if words.lower() == "general":
+            feed = get_news(user_id)
+            return telegram.news(feed["news"], set(), "All news"), telegram.news_buttons(feed["tracked"], [])
+        listed = tracked(user_id)
+        own = {t["symbol"] for t in listed}
+        parts = words.upper().split()
+        if "," in words or not own.issuperset(parts):  # else a list of their own symbols, which needs no lookup
+            parts = [p.strip() for p in words.split(",") if p.strip()]
+        found = {p: p.upper() if p.upper() in own else find_symbol(p, user_id) for p in parts[:MAX_NEWS_FILTERS]}
+        if missing := [p for p, symbol in found.items() if not symbol]:
+            sorry = f"I couldn't find {', '.join(missing)}. Try the symbol, such as /news AAPL or /news AAPL, KO"
+            return sorry, telegram.news_buttons(listed, [])
+        symbols = list(dict.fromkeys(s for s in found.values() if s))
+        shown = telegram.news(market.get_news(symbols), set(), f"News about {', '.join(symbols)}")
+        return shown, telegram.news_buttons(listed, [s for s in symbols if s not in own])
+
+    def add_to_watchlist(symbol: str, user_id: int) -> telegram.Answer:
+        try:
+            watch(symbol, user_id)
+        except HTTPException as e:  # full, or not a market
+            return str(e.detail)
+        return f"Added {symbol} to your watchlist.", telegram.news_buttons(tracked(user_id), [])
+
+    uploading: dict[int, float] = {}  # when each chat last sent /upload. In memory, like the failed logins
+
+    def bot_reply(chat_id: int, text: str, file: telegram.File | None = None) -> telegram.Answer:
         command, _, rest = text.strip().partition(" ")
         command, rest = command.partition("@")[0].lower(), rest.strip()[:40]
         try:
@@ -745,30 +810,41 @@ def create_app(
                 user_id = db.telegram_user(conn, chat_id)
                 if user_id is None:
                     return f"That link has expired or was already used. {telegram.CONNECT}" if rest else telegram.CONNECT
-                if command == "/disconnect":
+                if command == "/disconnect" and not file:
                     db.stop_telegram(conn, user_id)
                     return "Disconnected. This chat can no longer see your portfolio."
+            if command == "/upload":  # on its own, or as the file's caption
+                uploading[chat_id] = time.monotonic()
+            if file:
+                waiting = chat_id in uploading and time.monotonic() - uploading[chat_id] < UPLOAD_SECONDS
+                return read_file(user_id, file) if waiting else telegram.UPLOAD_FIRST
+            if command == "/upload":
+                return telegram.UPLOAD
             if command == "/portfolio":
                 return telegram.portfolio(positions(user_id))
             if command == "/dividends":
                 return telegram.dividends(dividends(user_id))
+            if command == "/news" and rest:
+                return filtered_news(rest, user_id)
             if command == "/news":
                 found = get_news(user_id)
-                return telegram.news(found["news"], {t["symbol"] for t in found["tracked"]})
+                shown = telegram.news(found["news"], {t["symbol"] for t in found["tracked"]})
+                return shown, telegram.news_buttons(found["tracked"], [])
+            if command == "/find":
+                return telegram.matches(search(rest, user_id) if len(rest) > 1 else []) if rest else telegram.ask_company()
+            if command == "/watch" and rest:
+                return add_to_watchlist(rest.upper(), user_id)
             if command == "/price" and rest:
-                matches = [m["symbol"] for m in search(rest, user_id)]
-                symbol = rest.upper() if rest.upper() in matches else next(iter(matches), None)
+                symbol = find_symbol(rest, user_id)
                 return telegram.price(next(iter(market.get_quotes([symbol])), None) if symbol else None)
             return telegram.HELP
         except Exception as e:  # an error here would make Telegram send the same message again and again
             logger.error("Telegram reply failed: %s", type(e).__name__)
             return "Something went wrong on our side. Please try again in a minute."
 
-    bot_token = os.environ.get("TELEGRAM_KEY")  # optional
     bot = telegram.Bot(bot_token, bot_reply) if bot_token else None
     bot_secret = hmac.new(session_secret.encode(), b"telegram webhook", hashlib.sha256).hexdigest()
     if bot:
-        site = os.environ.get("RENDER_EXTERNAL_URL")  # set by Render
         bot.start(f"{site}/api/telegram/webhook" if site else None, bot_secret)
 
     @app.post("/api/telegram/webhook")
@@ -777,8 +853,8 @@ def create_app(
     ) -> dict[str, Any]:
         if not bot or not hmac.compare_digest(x_telegram_bot_api_secret_token.encode(), bot_secret.encode()):
             raise HTTPException(403, "Not from Telegram")
-        found = telegram.read(update)
-        return {"method": "sendMessage", **telegram.message(found[0], bot_reply(*found))} if found else {}
+        answer = bot.answer(update)
+        return {"method": "sendMessage", **answer} if answer else {}
 
     @app.get("/api/telegram")
     def telegram_status(user: SessionUser, user_id: User) -> dict[str, bool]:

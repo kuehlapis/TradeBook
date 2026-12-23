@@ -1,7 +1,8 @@
 import { Suspense, use, useState } from "react";
-import { api, type Portfolio } from "./api";
+import { api, useLoad, type Portfolio, type ReadScreenshot } from "./api";
 import { Dialog } from "./Dialog";
-import { prepare, readUpload } from "./readScreenshot";
+import { likelyBroker } from "./duplicates";
+import { prepare, readUpload, waitForRead } from "./readScreenshot";
 import { CURRENCIES, toPosition, toRow } from "./screenshotRows";
 import { ScreenshotReview, type Reading, type Saved } from "./ScreenshotReview";
 
@@ -12,13 +13,29 @@ const supported = (t: { currency: string | null }) => !t.currency || CURRENCIES.
 
 type Batch = { readings: Reading[]; skipped: number; problems: string[]; errors: string[] };
 
+// Adds what was read from one file. Each broker is reviewed on its own, as its lines are saved under one name.
+function add(batch: Batch, found: ReadScreenshot, brokers: string[], about = (text: string) => text): Reading {
+  const trades = found.trades.filter(supported);
+  const positions = found.positions.filter(supported);
+  batch.skipped += found.trades.length + found.positions.length - trades.length - positions.length;
+  batch.problems.push(...found.problems.map(about));
+  const broker = brokers.find((b) => b.toLowerCase() === found.broker?.toLowerCase()) ?? found.broker?.slice(0, 40) ?? "";
+  let reading = batch.readings.find((r) => r.broker.toLowerCase() === broker.toLowerCase());
+  if (!reading) batch.readings.push((reading = { rows: [], broker, files: [] }));
+  const start = reading.rows.length;
+  reading.rows.push(...trades.map((t, n) => toRow(t, start + n)), ...positions.map((p, n) => toPosition(p, start + trades.length + n)));
+  return reading;
+}
+
+const empty = (): Batch => ({ readings: [], skipped: 0, problems: [], errors: [] });
+
 // Reads every file at once. One that fails doesn’t lose the others.
 async function readFiles(files: File[], brokers: string[]): Promise<Batch> {
   const results = await Promise.allSettled(files.map(async (file) => {
     const upload = await prepare(file);
     return { upload, found: await readUpload(upload) };
   }));
-  const batch: Batch = { readings: [], skipped: 0, problems: [], errors: [] };
+  const batch = empty();
   results.forEach((result, i) => {
     const { name } = files[i];
     const about = (text: string) => (files.length > 1 ? `${name}: ${text}` : text);
@@ -27,17 +44,7 @@ async function readFiles(files: File[], brokers: string[]): Promise<Batch> {
       return;
     }
     const { upload, found } = result.value;
-    const trades = found.trades.filter(supported);
-    const positions = found.positions.filter(supported);
-    batch.skipped += found.trades.length + found.positions.length - trades.length - positions.length;
-    batch.problems.push(...found.problems.map(about));
-    // Each broker is reviewed on its own, as its lines are saved under one name.
-    const broker = brokers.find((b) => b.toLowerCase() === found.broker?.toLowerCase()) ?? found.broker?.slice(0, 40) ?? "";
-    let reading = batch.readings.find((r) => r.broker.toLowerCase() === broker.toLowerCase());
-    if (!reading) batch.readings.push((reading = { rows: [], broker, files: [] }));
-    const start = reading.rows.length;
-    reading.rows.push(...trades.map((t, n) => toRow(t, start + n)), ...positions.map((p, n) => toPosition(p, start + trades.length + n)));
-    reading.files.push({ name, url: URL.createObjectURL(upload), pdf: upload.type === "application/pdf" });
+    add(batch, found, brokers, about).files.push({ name, url: URL.createObjectURL(upload), pdf: upload.type === "application/pdf" });
   });
   return batch;
 }
@@ -45,6 +52,19 @@ async function readFiles(files: File[], brokers: string[]): Promise<Batch> {
 async function loadSaved(): Promise<Saved> {
   const { trades: logged, positions } = await api<Portfolio>("/portfolio");
   return { logged, held: positions.filter((p) => Number(p.quantity) !== 0) };
+}
+
+function nameBrokers(batch: Batch, logged: Saved["logged"]) {
+  for (const r of batch.readings) r.broker ||= likelyBroker(r.rows.filter((x) => x.kind === "trade"), logged);
+}
+
+// A file sent to the Telegram bot. Azure has already deleted it, so there is nothing to show beside the lines.
+async function loadSent(id: string): Promise<{ batch: Batch; now: Saved }> {
+  const [found, now] = await Promise.all([waitForRead(id), loadSaved()]);
+  const batch = empty();
+  add(batch, found, now.logged.map((t) => t.account));
+  nameBrokers(batch, now.logged);
+  return { batch, now };
 }
 
 function Picker({ ready, busy, onPick }: { ready: Promise<boolean>; busy: boolean; onPick: (files: File[]) => void }) {
@@ -60,12 +80,18 @@ function Picker({ ready, busy, onPick }: { ready: Promise<boolean>; busy: boolea
   );
 }
 
-export function ScreenshotImport({ ready, brokers, onSaved, onClose }: { ready: Promise<boolean>; brokers: string[]; onSaved: () => void; onClose: () => void }) {
-  const [read, setRead] = useState<Batch | null>(null);
-  const [known, setKnown] = useState<Saved>({ held: [], logged: [] });
+// sentId: check a file sent to the Telegram bot, instead of choosing one here.
+export function ScreenshotImport({ ready, sentId, brokers, onSaved, onClose }: { ready: Promise<boolean> | null; sentId: string | null; brokers: string[]; onSaved: () => void; onClose: () => void }) {
+  const sent = useLoad(sentId, () => loadSent(sentId!));
+  const [picked, setRead] = useState<Batch | null>(null);
+  const read = picked ?? sent.data?.batch ?? null;
+  const [loaded, setKnown] = useState<Saved | null>(null);
+  const known = loaded ?? sent.data?.now ?? { held: [], logged: [] };
   const [finished, setFinished] = useState<Reading[]>([]); // the brokers whose lines were saved
-  const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
+  const [working, setBusy] = useState("");
+  const busy = working || (sentId && !sent.data && !sent.error ? "Reading your file. This can take a minute or two." : "");
+  const [failed, setError] = useState("");
+  const error = failed || sent.error;
   const [saved, setSaved] = useState("");
   const pending = read?.readings.some((r) => r.rows.length > 0 && !finished.includes(r));
 
@@ -79,6 +105,7 @@ export function ScreenshotImport({ ready, brokers, onSaved, onClose }: { ready: 
     try {
       // Fetched now, so trades saved a moment ago count as already logged, and alongside, so they add no wait.
       const [batch, now] = await Promise.all([readFiles(files, brokers), loadSaved()]);
+      nameBrokers(batch, now.logged);
       setKnown(now);
       setRead(batch);
     } catch (e) {
@@ -101,9 +128,10 @@ export function ScreenshotImport({ ready, brokers, onSaved, onClose }: { ready: 
   }
 
   return (
-    <Dialog title="Add from screenshots or PDFs" warning={busy || pending ? "Close this? Anything you haven’t saved will be lost." : undefined} onClose={onClose}>
+    <Dialog title={sentId ? "Add from Telegram" : "Add from screenshots or PDFs"} warning={working || pending ? "Close this? Anything you haven’t saved will be lost." : undefined} onClose={onClose}>
       <div className="shot">
-        <Suspense fallback={<p className="muted" role="status">Loading…</p>}><Picker ready={ready} busy={Boolean(busy)} onPick={pick} /></Suspense>
+        {sentId ? <p className="muted">Your file is in your Telegram chat. Open it there to check these lines.</p>
+          : ready && <Suspense fallback={<p className="muted" role="status">Loading…</p>}><Picker ready={ready} busy={Boolean(busy)} onPick={pick} /></Suspense>}
         <p role="status">{busy || saved}</p>
         {error && <p className="error" role="alert">{error}</p>}
         {read && read.errors.length > 0 && <div className="error" role="alert">{read.errors.map((e, i) => <p key={i}>{e}</p>)}</div>}
@@ -115,7 +143,7 @@ export function ScreenshotImport({ ready, brokers, onSaved, onClose }: { ready: 
           </div>
         )}
         {read && read.readings.length > 0 && read.readings.every((r) => r.rows.length === 0) && <p>No completed trades or holdings found.</p>}
-        {read?.readings.map((r) => <ScreenshotReview key={r.files[0].url} read={r} saved={known} brokers={brokers} busy={Boolean(busy)} onSaving={() => { setBusy("Saving…"); setError(""); }} onSaved={(done, failed) => finish(r, done, failed)} />)}
+        {read?.readings.map((r, i) => <ScreenshotReview key={i} read={r} saved={known} brokers={brokers} busy={Boolean(busy)} onSaving={() => { setBusy("Saving…"); setError(""); }} onSaved={(done, failed) => finish(r, done, failed)} />)}
       </div>
     </Dialog>
   );

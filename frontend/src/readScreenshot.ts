@@ -53,13 +53,18 @@ export async function readUpload(upload: Blob): Promise<ReadScreenshot> {
   const sent = await fetch(link.url, { method: "PUT", body: upload, headers: { "x-ms-blob-type": "BlockBlob" } }).catch(() => null);
   if (!sent?.ok) throw new Error("Your file couldn’t be uploaded. Please try again.");
   took("upload");
+  const read = await waitForRead(link.id);
+  took("queue and Gemini");
+  return read;
+}
+
+export async function waitForRead(id: string): Promise<ReadScreenshot> {
   for (const end = Date.now() + GIVE_UP_MS; Date.now() < end; ) {
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-    const read = await api<Read>(`/screenshots/${link.id}`).catch((e): Read => {
+    const read = await api<Read>(`/screenshots/${id}`).catch((e): Read => {
       if (e instanceof ApiError && e.status < 500) throw e;
       return { status: "pending" }; // a hiccup: the file is still being read, so ask again
     });
-    if (read.status !== "pending") took("queue and Gemini");
     if (read.status === "done") return read;
     if (read.status === "failed") throw new Error(read.error);
   }

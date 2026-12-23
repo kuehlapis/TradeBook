@@ -22,5 +22,12 @@ def upload_link(user_id: int) -> Any:
     return _call("POST", f"uploads/{user_id}")
 
 
+def upload(url: str, data: bytes) -> None:
+    """Sends a file to an upload link, as the browser does."""
+    headers = {"x-ms-blob-type": "BlockBlob", "Content-Type": "application/octet-stream"}
+    with urlopen(Request(url, data, headers, method="PUT"), timeout=20):
+        pass
+
+
 def result(user_id: int, read_id: str) -> Any:
     return _call("GET", f"screenshots/{user_id}/{read_id}")

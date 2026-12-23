@@ -15,6 +15,13 @@ const samePrice = (a: string, b: string) => Math.abs(Number(a) - Number(b)) <= 0
 
 const about = (o: TradeRow) => `${Number(o.quantity)} at ${Number(o.price)} on ${new Date(o.ts).toLocaleDateString(undefined, { dateStyle: "medium" })}, ${o.account}`;
 
+// Where the file doesn’t name its broker: the one whose logged trades it repeats, so a second upload of it is recognised.
+export function likelyBroker(lines: Line[], logged: TradeRow[]): string {
+  const repeats = (account: string) => [...findDuplicates(lines, logged, account).values()].filter((m) => m.sure).length;
+  const [best] = [...new Set(logged.map((o) => o.account))].map((account) => ({ account, count: repeats(account) })).sort((a, b) => b.count - a.count);
+  return best?.count ? best.account : "";
+}
+
 // Which screenshot lines are trades the user already has. Each logged trade answers for one line only, so two equal purchases stay two.
 export function findDuplicates(lines: Line[], logged: TradeRow[], broker: string): Map<number, Match> {
   const found = new Map<number, Match>();
