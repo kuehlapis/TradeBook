@@ -7,6 +7,7 @@ import { CandleChart } from "./CandleChart";
 import { isIntraday, KINDS, RANGES, SIZE_NAMES, SIZES, STUDIES, STUDY_NAMES, type Kind, type Range, type Size, type Study } from "./chartOptions";
 import { changeTone, dayChange, isVix, level, VixNote } from "./Market";
 import { Discussion } from "./Discussion";
+import { Holding } from "./Holding";
 import { capture, SaveCapture } from "./Journal";
 import { Menu, Option } from "./Menu";
 
@@ -58,6 +59,7 @@ export default function MarketDetail({ symbol, stock = false, signedIn }: { symb
           {change !== null && <span className={changeTone(index, change)}>{signed(change)}% on the day</span>}
         </p>
       )}
+      {stock && <Holding symbol={symbol} />}
       <section className="card terminal" ref={panel}>
         <div className="toolbar">
           <Menu name="Timeframe" label={size}>

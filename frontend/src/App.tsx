@@ -1,8 +1,9 @@
 import { lazy, Suspense, useCallback, useRef, useState, useSyncExternalStore } from "react";
+import { DividendSources } from "./DividendSources";
 import { Logo, LogoCredit } from "./Logo";
 import { Telegram } from "./Telegram";
 import { api, useLive, useLoad, ApiError, type Dividend, type Entry, type Portfolio as PortfolioData, type Position, type TradeRow, type User } from "./api";
-import { money, num, signed, tone } from "./format";
+import { day, isOpen, money, netPnl, num, signed, tone } from "./format";
 import dusk from "./assets/dusk.jpg";
 import { Journal, tradeJournal } from "./Journal";
 import { Home, Markets, NEWS } from "./Market";
@@ -14,12 +15,9 @@ const MarketDetail = lazy(() => import("./MarketDetail")); // the chart library 
 const REFRESH_MS = 30_000;
 const LIVE_MS = 10_000;
 
-// "2026-12-18" is a date with no time: read it as UTC, or it could show as the day before.
-const day = (v: string, year = true) => new Date(v).toLocaleDateString(undefined, { timeZone: "UTC", day: "numeric", month: "short", ...(year && { year: "numeric" }) });
 
-const isOpen = (p: Position) => Number(p.quantity) !== 0;
-// The API only prices open positions. A closed one needs no price: its result is already final.
-const netPnl = (p: Position) => (isOpen(p) ? p.net_pnl : String(Number(p.realised) - Number(p.fees) + Number(p.dividends)));
+// Against what was paid. A short position's cost is negative, and free shares have none.
+const openPct = (p: Position) => (p.unrealised === null || Number(p.cost) === 0 ? null : (Number(p.unrealised) / Math.abs(Number(p.cost))) * 100);
 
 const PAGES = { "#/": "Markets", "#/portfolio": "Portfolio", "#/journal": "Journal", "#/profile": "Profile", "#/admin": "Admin" } as const;
 type Page = keyof typeof PAGES;
@@ -401,9 +399,10 @@ function Portfolio({ history, saves, onExpired, onUpload }: { history: boolean; 
               <section className="ledger">
                 <div className="section-head">
                   <h2>Positions</h2>
-                  <span className="muted">Prices loaded at {data.at.toLocaleTimeString()}, refreshed every 30 seconds</span>
+                  <span className="muted">Prices loaded at {data.at.toLocaleTimeString()}, refreshed every 30 seconds. Open a symbol for its dividends and year to date</span>
                 </div>
                 {open.length === 0 ? <p className="muted">No open positions.</p> : <PositionsTable rows={open} />}
+                <LeftOut rows={totals} />
               </section>
               <Dividends rows={data.dividends.filter(here)} held={open} trades={trades} />
             </>
@@ -416,8 +415,7 @@ function Portfolio({ history, saves, onExpired, onUpload }: { history: boolean; 
 
 // One row per currency: adding USD to SGD would give a meaningless total.
 function Summary({ ccy, rows, dividends }: { ccy: string; rows: Position[]; dividends: Dividend[] }) {
-  const unpriced = rows.filter((p) => isOpen(p) && p.price === null).map((p) => p.symbol);
-  const undated = rows.filter((p) => !unpriced.includes(p.symbol) && (p.day === null || p.ytd === null)).map((p) => p.symbol);
+  const [showing, setShowing] = useState(false);
   const sum = (rows: Position[], pick: (p: Position) => string | null) => rows.reduce((total, p) => total + Number(pick(p) ?? 0), 0);
   const priced = rows.filter((p) => p.unrealised !== null);
   const cost = priced.reduce((total, p) => total + Math.abs(Number(p.cost)), 0);
@@ -442,13 +440,24 @@ function Summary({ ccy, rows, dividends }: { ccy: string; rows: Position[]; divi
         {profit("Year to date", (p) => p.ytd)}
         {profit("Overall profit", netPnl)}
         {profit("Realised", (p) => p.realised)}
-        <div><dt>Dividends</dt><dd>{money(sum(rows, (p) => p.dividends))}</dd></div>
+        <div><dt>Dividends</dt><dd>{rows.some((p) => Number(p.dividends) !== 0) ? <button type="button" className="link figure" aria-haspopup="dialog" aria-label={`Dividends ${money(sum(rows, (p) => p.dividends))}, see where they come from`} onClick={() => setShowing(true)}>{money(sum(rows, (p) => p.dividends))}</button> : money(0)}</dd></div>
         <div><dt>Fees paid</dt><dd>{money(sum(rows, (p) => p.fees))}</dd></div>
         <div><dt>Next dividend{next?.guessed && " (estimate)"}</dt><dd>{next ? <>{exDate(next, false)}<small>{next.symbol}</small></> : "—"}</dd></div>
       </dl>
+      {showing && <DividendSources ccy={ccy} positions={rows} dividends={dividends} onClose={() => setShowing(false)} />}
+      <p className="muted">Day profit covers the latest trading day. Overall profit is realised plus unrealised plus dividends, less fees.</p>
+    </>
+  );
+}
+
+// Shown under the positions: these come and go with each refresh, and above the table they would push it around.
+function LeftOut({ rows }: { rows: Position[] }) {
+  const unpriced = rows.filter((p) => isOpen(p) && p.price === null).map((p) => p.symbol);
+  const undated = rows.filter((p) => !unpriced.includes(p.symbol) && (p.day === null || p.ytd === null)).map((p) => p.symbol);
+  return (
+    <>
       {unpriced.length > 0 && <p className="muted">Totals leave out {unpriced.join(", ")}: no price found.</p>}
       {undated.length > 0 && <p className="muted">Day profit and year to date leave out {undated.join(", ")}: no price history found.</p>}
-      <p className="muted">Day profit covers the latest trading day. Overall profit is realised plus unrealised plus dividends, less fees.</p>
     </>
   );
 }
@@ -462,7 +471,7 @@ function Brokers({ positions }: { positions: Position[] }) {
     <section>
       <div className="section-head"><h2>By broker</h2></div>
       <div className="scroll" tabIndex={0} role="region" aria-label="By broker">
-        <table>
+        <table className="steady brokers-table">
           <thead>
             <tr><th>Broker</th><th className="r">Value</th><th className="r">Day profit</th><th className="r">Unrealised</th><th className="r">Year to date</th><th className="r">Overall profit</th></tr>
           </thead>
@@ -659,28 +668,22 @@ function Dividends({ rows, held, trades }: { rows: Dividend[]; held: Position[];
 function PositionsTable({ rows }: { rows: Position[] }) {
   return (
     <div className="scroll" tabIndex={0} role="region" aria-label="Positions">
-      <table>
+      <table className="steady positions-table">
         <thead>
           <tr>
-            <th>Symbol</th><th>Broker</th>
-            <th className="r">Quantity</th><th className="r">Average cost</th><th className="r">Price</th><th className="r">Value</th><th className="r">Day profit</th><th className="r">Unrealised</th>
-            <th className="r">Realised</th><th className="r">Dividends</th><th className="r">Year to date</th><th className="r">Overall profit</th>
+            <th>Symbol</th><th className="r">Quantity</th><th className="r">Price</th><th className="r">Value</th>
+            <th className="r">Day profit</th><th className="r">Unrealised</th><th className="r">Overall profit</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((p) => (
             <tr key={`${p.account}/${p.symbol}`}>
-              <th scope="row"><span className="named"><Logo symbol={p.symbol} name={p.symbol} /><a href={`#/stock/${encodeURIComponent(p.symbol)}`}>{p.symbol}</a></span></th>
-              <td>{p.account}</td>
+              <th scope="row"><span className="named"><Logo symbol={p.symbol} name={p.symbol} /><a href={`#/stock/${encodeURIComponent(p.symbol)}`}>{p.symbol}</a></span><small>{p.account}</small></th>
               <td className="r">{num(p.quantity)}</td>
-              <td className="r">{money(p.average_cost)}</td>
-              <td className="r">{p.price === null ? <span className="muted">No price</span> : money(p.price)}</td>
+              <td className="r">{p.price === null ? <span className="muted">No price</span> : money(p.price)}<small>avg {money(p.average_cost)}</small></td>
               <td className="r">{money(p.market_value, p.currency)}</td>
               <td className={`r ${tone(p.day)}`}>{signed(p.day)}</td>
-              <td className={`r ${tone(p.unrealised)}`}>{signed(p.unrealised)}</td>
-              <td className={`r ${tone(p.realised)}`}>{signed(p.realised)}</td>
-              <td className="r">{money(p.dividends)}</td>
-              <td className={`r ${tone(p.ytd)}`}>{signed(p.ytd)}</td>
+              <td className={`r ${tone(p.unrealised)}`}>{signed(p.unrealised)}{openPct(p) !== null && <small>{signed(openPct(p))}%</small>}</td>
               <td className={`r strong ${tone(netPnl(p))}`}>{signed(netPnl(p))}</td>
             </tr>
           ))}

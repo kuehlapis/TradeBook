@@ -74,6 +74,7 @@ section { margin-top: var(--space-xl); }
 .summary .lead { grid-row: span 2; align-content: center; }
 .summary small { margin-left: var(--space-sm); font: 500 var(--text-sm)/1 var(--font-body); }
 .summary .lead dd { font-size: var(--text-2xl); letter-spacing: -0.022em; line-height: 1.2; }
+.summary .figure { min-height: 0; font: inherit; text-decoration: underline; text-decoration-color: var(--color-accent); text-decoration-thickness: 1px; text-underline-offset: 5px; }
 .summary ~ p.muted { margin-top: var(--space-sm); }
 
 .brokers { flex-wrap: wrap; margin-top: var(--space-lg); }
@@ -134,10 +135,20 @@ form > .pick { display: flex; align-items: center; gap: var(--space-sm); }
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 12px var(--space-lg) 12px 0; border-bottom: 1px solid var(--color-rule); text-align: left; white-space: nowrap; }
 th:last-child, td:last-child { padding-right: 0; }
-tbody tr:last-child > * { border-bottom: 0; }
+tbody:last-child tr:last-child > * { border-bottom: 0; }
 thead th { color: var(--color-muted); font-size: var(--text-sm); font-weight: 500; }
 tbody th, .strong { font-weight: 600; }
 .r { text-align: right; }
+/* These refresh by themselves, so their columns keep one width whatever the numbers are. A longer number wraps. */
+.steady { table-layout: fixed; font-size: var(--text-sm); }
+.steady :is(th, td) { width: 122px; padding-right: var(--space-md); white-space: normal; overflow-wrap: anywhere; }
+.steady tr > :first-child { width: 150px; }
+.steady small { display: block; font-weight: 400; }
+.steady :is(.gain, .loss) small { color: inherit; }
+.positions-table { min-width: 900px; }
+.positions-table tr > :nth-child(4) { width: 160px; }
+.brokers-table { min-width: 780px; }
+.holding { min-height: 200px; } /* so the chart below doesn't jump when it loads */
 td.note { min-width: 180px; max-width: 320px; white-space: normal; overflow-wrap: anywhere; color: var(--color-ink-2); }
 
 /* Loading, empty and error */

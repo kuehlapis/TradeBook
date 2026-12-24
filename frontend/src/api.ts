@@ -64,11 +64,11 @@ class Loader<T> {
 
   get = () => this.state;
   reload = () => {
-    if (this.state.error) this.set({ ...this.state, error: "" });
-    return this.ask(true);
+    return this.ask(true); // an error stays up until an answer replaces it, or it would flicker with every live price
   };
   start(notify: () => void, every: number, loud: boolean) {
     this.notify = notify;
+    if (this.state.error) this.set({ ...this.state, error: "" });
     this.reload();
     const tick = () => { if (!document.hidden) this.ask(loud); };
     const id = every ? setInterval(tick, every) : undefined;
