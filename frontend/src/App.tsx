@@ -25,6 +25,7 @@ const openPct = (p: Position) => (p.unrealised === null || Number(p.cost) === 0 
 const PAGES = { "#/": "Markets", "#/portfolio": "Portfolio", "#/journal": "Journal", "#/profile": "Profile", "#/admin": "Admin" } as const;
 type Page = keyof typeof PAGES;
 const HISTORY = "#/portfolio/history"; // a tab of the portfolio page
+const PNL = "#/portfolio/pnl"; // another
 const SETTINGS = "#/profile/settings"; // a tab of the profile page. It opens on Telegram
 const PASSWORD = "#/profile/settings/password";
 const REVIEW = "#/review/"; // followed by the id of a file sent to the Telegram bot, which links here
@@ -113,7 +114,7 @@ export default function App() {
       </main>
     );
 
-  const page: Page = hash in PAGES && (hash !== "#/admin" || user.is_admin) ? (hash as Page) : open?.stock || hash === HISTORY || review ? "#/portfolio" : hash.startsWith(TRADE_JOURNAL) ? "#/journal" : hash.startsWith(SETTINGS) ? "#/profile" : "#/";
+  const page: Page = hash in PAGES && (hash !== "#/admin" || user.is_admin) ? (hash as Page) : open?.stock || hash === HISTORY || hash === PNL || review ? "#/portfolio" : hash.startsWith(TRADE_JOURNAL) ? "#/journal" : hash.startsWith(SETTINGS) ? "#/profile" : "#/";
   const pages = (Object.keys(PAGES) as Page[]).filter((p) => p !== "#/admin" || user.is_admin);
   return (
     <>
@@ -133,7 +134,7 @@ export default function App() {
         <MarketNotices />
         {detail}
         {!detail && page === "#/" && <Markets news={hash === NEWS} />}
-        {!detail && page === "#/portfolio" && <Portfolio history={hash === HISTORY} saves={saves} onExpired={signOut} onUpload={() => { if (!upload) setUpload({ ready: canRead(), sentId: null }); setUploadOpen(true); }} />}
+        {!detail && page === "#/portfolio" && <Portfolio tab={hash === HISTORY || hash === PNL ? hash : "#/portfolio"} saves={saves} onExpired={signOut} onUpload={() => { if (!upload) setUpload({ ready: canRead(), sentId: null }); setUploadOpen(true); }} />}
         {page === "#/journal" && <Journal tradeId={hash.startsWith(TRADE_JOURNAL) ? decodeURIComponent(hash.slice(TRADE_JOURNAL.length)) : null} />}
         {page === "#/profile" && <Profile user={user} hash={hash} onUser={setUser} onSignOut={signOut} />}
         {page === "#/admin" && <Admin />}
@@ -318,7 +319,7 @@ function Profile({ user, hash, onUser, onSignOut }: { user: User; hash: string; 
   );
 }
 
-function Portfolio({ history, saves, onExpired, onUpload }: { history: boolean; saves: number; onExpired: () => void; onUpload: () => void }) {
+function Portfolio({ tab, saves, onExpired, onUpload }: { tab: "#/portfolio" | typeof PNL | typeof HISTORY; saves: number; onExpired: () => void; onUpload: () => void }) {
   const [logging, setLogging] = useState(false);
   const [notice, setNotice] = useState("");
   const log = () => { setLogging(true); setNotice(""); };
@@ -385,15 +386,16 @@ function Portfolio({ history, saves, onExpired, onUpload }: { history: boolean; 
       {data && data.positions.length > 0 && (
         <>
           <nav className="tabs" aria-label="Portfolio">
-            <a href="#/portfolio" aria-current={history ? undefined : "page"}>Holdings</a>
-            <a href={HISTORY} aria-current={history ? "page" : undefined}>History</a>
+            {([["#/portfolio", "Holdings"], [PNL, "P&L"], [HISTORY, "History"]] as const).map(([to, name]) => (
+              <a key={to} href={to} aria-current={to === tab ? "page" : undefined}>{name}</a>
+            ))}
           </nav>
           {brokers.length > 1 && (
             <div className="ranges brokers" role="group" aria-label="Broker">
               {[null, ...brokers].map((b) => <button key={b ?? ""} className="range" aria-pressed={b === broker} onClick={() => setBroker(b)}>{b ?? "All brokers"}</button>)}
             </div>
           )}
-          {history ? <History positions={positions} trades={trades} brokers={brokers} onChanged={refresh} /> : (
+          {tab === HISTORY ? <History positions={positions} trades={trades} brokers={brokers} onChanged={refresh} /> : (
             <>
               {rate && (
                 <div className="ranges brokers" role="group" aria-label="Show amounts in">
@@ -401,22 +403,27 @@ function Portfolio({ history, saves, onExpired, onUpload }: { history: boolean; 
                   <span className="muted">1 USD = {num(rate.usd_sgd)} SGD{rate.as_of && ` on ${day(rate.as_of)}, the last rate we could load`}</span>
                 </div>
               )}
-              {ccy ? (
+              {ccy && tab === PNL ? (
+                <OverTime key={broker} broker={broker} trades={data.trades.length} positions={totals} ccy={ccy} rate={rate} />
+              ) : ccy ? (
                 <>
                   <Summary ccy={ccy} rows={totals} dividends={dividends} />
-                  <OverTime key={broker} broker={broker} trades={data.trades.length} positions={totals} ccy={ccy} rate={rate} />
                   {broker === null && brokers.length > 1 && <Brokers positions={totals} />}
                 </>
               ) : <p className="muted" role="status">Totals need the USD to SGD exchange rate, which couldn’t be loaded. Trying again every 30 seconds.</p>}
-              <section className="ledger">
-                <div className="section-head">
-                  <h2>Positions</h2>
-                  <span className="muted">Prices loaded at {data.at.toLocaleTimeString()}, refreshed every 30 seconds. Open a symbol for its dividends and year to date</span>
-                </div>
-                {open.length === 0 ? <p className="muted">No open positions.</p> : <PositionsTable rows={open} />}
-                <LeftOut rows={totals} />
-              </section>
-              <Dividends rows={dividends} held={open} trades={trades} />
+              {tab !== PNL && (
+                <>
+                  <section className="ledger">
+                    <div className="section-head">
+                      <h2>Positions</h2>
+                      <span className="muted">Prices loaded at {data.at.toLocaleTimeString()}, refreshed every 30 seconds. Open a symbol for its dividends and year to date</span>
+                    </div>
+                    {open.length === 0 ? <p className="muted">No open positions.</p> : <PositionsTable rows={open} />}
+                    <LeftOut rows={totals} />
+                  </section>
+                  <Dividends rows={dividends} held={open} trades={trades} />
+                </>
+              )}
             </>
           )}
         </>

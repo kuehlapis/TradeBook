@@ -24,7 +24,7 @@ export function ProfitCalendar({ past, broker, trades, positions, ccy, rate }: {
   );
 
   const all = byDay(data, positions, ccy, rate);
-  if (all.length === 0) return null; // the chart below says why
+  if (all.length === 0) return null; // the chart above says why
   const moves = new Map(all.map((d) => [d.date, d]));
   const latest = all[all.length - 1].date;
   const first = all[0].date.slice(0, 7);
