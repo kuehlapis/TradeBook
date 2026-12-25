@@ -32,6 +32,7 @@ Live site: https://portfolio-tracker-oy4c.onrender.com
 - **News and discussion:** headlines about your stocks, Bluesky posts, and links to Stocktwits and Reddit.
 - **Journal:** save a picture of a chart with a note, linked to one of your trades.
 - **Telegram bot:** `/portfolio`, `/price`, `/dividends`, `/events` and `/news`, with buttons to pick, search for or add a company, from your phone. It can't change your trades. Send `/upload`, then a screenshot or PDF of your trades, and it answers with a link to check and save them on the website (needs the Azure Function).
+- **Profit calendar:** each day's profit at a glance, and how each company did that day.
 - **Performance chart:** profit or value of the whole portfolio over time, in USD or SGD.
 - **Market notices:** stock market holidays, and important US economic news from ForexFactory.
 - **Company logos** from Logo.dev.

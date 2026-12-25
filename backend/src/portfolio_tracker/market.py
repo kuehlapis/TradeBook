@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 import yfinance as yf
 
 from portfolio_tracker import cache
+from portfolio_tracker.portfolio.performance import TICK
 
 logger = logging.getLogger(__name__)
 
@@ -203,10 +204,10 @@ def _fetch_candles(symbol: str, period: str, interval: str) -> list[dict[str, An
             {
                 # The exchange's own clock time, stored as if it were UTC: charts then show local trading hours.
                 "time": timegm(at.timetuple()),
-                "open": round(float(o), 2),
-                "high": round(float(h), 2),
-                "low": round(float(low), 2),
-                "close": round(float(c), 2),
+                "open": round(float(o), 4),  # 4: some Singapore shares cost less than 10 cents
+                "high": round(float(h), 4),
+                "low": round(float(low), 4),
+                "close": round(float(c), 4),
                 "volume": int(v),
             }
             for at, o, h, low, c, v in rows.itertuples()
@@ -228,6 +229,20 @@ def get_candles(symbol: str, size: str) -> list[dict[str, Any]]:
         data = candles or (entry.value if entry else [])  # an old chart beats an empty one
         cache.save(key, data, ttl if candles else RETRY_SECONDS)
         return cast(list[dict[str, Any]], data)
+
+
+def get_ticks(symbols: set[str], zones: dict[str, str]) -> dict[str, list[tuple[datetime, float]]]:
+    """The price at the end of each 5 minutes over the last few days, at its real time. zones: each stock's time zone."""
+
+    def ticks(symbol: str) -> list[tuple[datetime, float]]:
+        zone = ZoneInfo(zones[symbol])  # candles hold the exchange's clock time as if it were UTC
+        return [
+            ((datetime.fromtimestamp(c["time"], UTC).replace(tzinfo=zone) + TICK).astimezone(UTC), c["close"])
+            for c in get_candles(symbol, "5m")
+        ]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return dict(zip(symbols, pool.map(ticks, symbols), strict=True))
 
 
 NO_EARNINGS: dict[str, Any] = {"next": None, "past": [], "quarters": [], "currency": None}  # indices and funds have none

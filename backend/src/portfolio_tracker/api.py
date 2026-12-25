@@ -1,5 +1,6 @@
 """HTTP API: email + password sign-in, trade journal, positions with live P&L. Serves the built frontend too."""
 
+import dataclasses
 import hashlib
 import hmac
 import logging
@@ -43,7 +44,7 @@ from portfolio_tracker.passwords import DUMMY_HASH, hash_password, verify_passwo
 from portfolio_tracker.portfolio import db
 from portfolio_tracker.portfolio.engine import PortfolioEngine
 from portfolio_tracker.portfolio.models import PortfolioError, Side, Split, Trade
-from portfolio_tracker.portfolio.performance import Closes, History, Holding, measure, net, timeline
+from portfolio_tracker.portfolio.performance import Closes, History, Holding, intraday, measure, net, on_day, timeline
 
 USD_SGD = "USDSGD=X"  # Yahoo's name for how many SGD one USD buys
 WEB_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
@@ -595,22 +596,39 @@ def create_app(
             "rate": rate,
         }
 
-    @app.get("/api/performance")
-    def performance(user_id: User, account: str | None = None) -> dict[str, Any]:
-        """The portfolio's value and profit on each past day, for its chart. Currencies are kept apart: the page converts them."""
+    def events_at(user_id: int, account: str | None) -> tuple[list[db.Event], set[str]]:
+        """What happened at one broker, or at all of them, and to which stocks."""
         with engine.connect() as conn:
             events = db.load(conn, user_id)
         symbols = {e.symbol for e in events if account is None or isinstance(e, Split) or e.account == account}
         events = [e for e in events if e.symbol in symbols and (account is None or isinstance(e, Split) or e.account == account)]
+        return events, symbols
+
+    @app.get("/api/performance/{day}")
+    def performance_on(day: date, user_id: User, account: str | None = None) -> list[dict[str, Any]]:
+        """How each stock did on one day."""
+        events, symbols = events_at(user_id, account)
+        return [dataclasses.asdict(m) for m in on_day(events, get_histories(symbols), get_closes(symbols), day)]
+
+    @app.get("/api/performance")
+    def performance(user_id: User, account: str | None = None, today: bool = False) -> dict[str, Any]:
+        """The portfolio's value and profit on each past day, or through the latest one. The page adds up currencies."""
+        events, symbols = events_at(user_id, account)
         histories = get_histories(symbols)
-        days, lines, missing = timeline(events, histories, get_closes(symbols))
+        latest: date | None = max((h.last_day for h in histories.values() if h), default=None)
+        if today:
+            zones = {s: h.timezone for s, h in histories.items() if h}
+            days, lines, missing = intraday(events, histories, lambda wanted: market.get_ticks(wanted, zones))
+            latest = days[-1] if days else None
+        else:
+            days, lines, missing = timeline(events, histories, get_closes(symbols))
         return {
             "days": days,
             "lines": {
                 currency: {"value": [round(v, 2) for v in line.value], "profit": [round(v, 2) for v in line.profit]}
                 for currency, line in lines.items()
             },
-            "latest": max((h.last_day for h in histories.values() if h), default=None),  # may be newer than the last of `days`
+            "latest": latest,  # may be newer than the last of `days`
             "missing": missing,
         }
 
@@ -647,6 +665,7 @@ def create_app(
                     "unrealised": p.unrealised(mark) if mark is not None else None,
                     "fees": p.fees,
                     "dividends": p.dividends,
+                    "last_day": h.last_day,
                     "last_ex_date": h.last_ex_date,
                     "net_pnl": now,
                     "day": now - h.day_start if now is not None and h.day_start is not None else None,

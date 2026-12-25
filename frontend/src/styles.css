@@ -83,6 +83,21 @@ section { margin-top: var(--space-xl); }
 .market-notices p { margin: 0; }
 .credit { padding-block: 0 var(--space-lg); font-size: 0.75rem; }
 .credit a { color: inherit; }
+.calendar { min-height: 440px; } /* about its height once loaded, so nothing below it moves */
+.calendar-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-sm); margin-bottom: var(--space-sm); }
+.calendar-head h3, .day-head h3 { margin: 0; font-size: var(--text-md); }
+.calendar-head strong { margin-left: auto; }
+.calendar-head button { min-width: 44px; font-size: var(--text-lg); }
+.calendar-days { display: grid; gap: var(--space-xs); }
+.calendar-days > .muted { font-size: var(--text-sm); text-align: center; }
+.day, button.day { display: grid; align-content: start; justify-items: center; gap: 2px; min-width: 0; min-height: 68px; padding: var(--space-xs) 2px; border: 1px solid transparent; border-radius: var(--radius-inner); background: var(--glass-row); box-shadow: none; color: var(--color-muted); font-size: 0.75rem; line-height: 1.3; }
+button.day { color: var(--color-ink); }
+button.day.gain { background: color-mix(in oklab, var(--color-gain-line) 24%, transparent); }
+button.day.loss { background: color-mix(in oklab, var(--color-loss-line) 28%, transparent); }
+button.day:hover { border-color: var(--color-edge); }
+button.day[aria-pressed="true"] { border: 2px solid var(--color-accent); }
+.day strong { font-size: var(--text-sm); }
+.day-head { margin-top: var(--space-md); }
 .performance .card { min-height: 396px; } /* its height once loaded, so nothing below it moves */
 .performance .card > .ranges { flex-wrap: wrap; margin-top: var(--space-sm); }
 .performance > p { margin-top: var(--space-sm); }
@@ -180,7 +195,7 @@ tbody th, .strong { font-weight: 600; }
 .steady { table-layout: fixed; font-size: var(--text-sm); }
 .steady :is(th, td) { width: 122px; padding-right: var(--space-md); white-space: normal; overflow-wrap: anywhere; }
 .steady tr > :first-child { width: 150px; }
-.steady small { display: block; font-weight: 400; }
+:is(.steady, .day-table) small { display: block; font-weight: 400; }
 .steady :is(.gain, .loss) small { color: inherit; }
 .positions-table { min-width: 900px; }
 .positions-table tr > :nth-child(4) { width: 160px; }

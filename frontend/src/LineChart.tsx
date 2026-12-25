@@ -36,8 +36,8 @@ export function LineChart({ points, tone, label, readout }: { points: { date: st
   const clamp = (i: number) => Math.max(0, Math.min(last, i));
   const at = clamp(hover ?? last);
   const long = Date.parse(points[last].date) - Date.parse(points[0].date) > YEAR_MS;
-  // Dates are calendar days, so read them as UTC or they can shift by one in some time zones.
-  const under = (i: number) => new Date(points[i].date).toLocaleDateString(undefined, { timeZone: "UTC", month: "short", ...(long ? { year: "numeric" } : { day: "numeric" }) });
+  // A date alone is a calendar day, so read it as UTC or it can shift by one in some time zones. With a time it is a moment.
+  const under = (i: number) => points[i].date.includes("T") ? new Date(points[i].date).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : new Date(points[i].date).toLocaleDateString(undefined, { timeZone: "UTC", month: "short", ...(long ? { year: "numeric" } : { day: "numeric" }) });
 
   function onKeyDown(e: React.KeyboardEvent) {
     const move = { ArrowLeft: -1, ArrowRight: 1 }[e.key];

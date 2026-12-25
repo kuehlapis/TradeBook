@@ -9,7 +9,7 @@ import dusk from "./assets/dusk.jpg";
 import { Journal, tradeJournal } from "./Journal";
 import { Home, Markets, NEWS } from "./Market";
 import { MarketNotices } from "./MarketNotices";
-import { PerformanceChart } from "./PerformanceChart";
+import { OverTime } from "./OverTime";
 import { canRead, ScreenshotImport } from "./ScreenshotImport";
 import { TradeForm } from "./TradeForm";
 
@@ -404,7 +404,7 @@ function Portfolio({ history, saves, onExpired, onUpload }: { history: boolean; 
               {ccy ? (
                 <>
                   <Summary ccy={ccy} rows={totals} dividends={dividends} />
-                  <PerformanceChart key={broker} broker={broker} trades={data.trades.length} positions={totals} ccy={ccy} rate={rate} />
+                  <OverTime key={broker} broker={broker} trades={data.trades.length} positions={totals} ccy={ccy} rate={rate} />
                   {broker === null && brokers.length > 1 && <Brokers positions={totals} />}
                 </>
               ) : <p className="muted" role="status">Totals need the USD to SGD exchange rate, which couldn’t be loaded. Trying again every 30 seconds.</p>}

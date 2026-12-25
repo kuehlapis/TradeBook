@@ -4,7 +4,7 @@ export type Position = {
   account: string; symbol: string; currency: string; quantity: string;
   average_cost: string | null; price: string | null; market_value: string | null;
   realised: string; unrealised: string | null; fees: string; dividends: string; net_pnl: string | null;
-  last_ex_date: string | null; cost: string; day: string | null; day_base: string | null; ytd: string | null;
+  last_day: string | null; last_ex_date: string | null; cost: string; day: string | null; day_base: string | null; ytd: string | null;
 };
 export type Dividend = {
   account: string; symbol: string; currency: string; ex_date: string; pay_date: string | null;
@@ -17,7 +17,9 @@ export type TradeRow = {
 // as_of: set when the latest rate couldn't be loaded, so this is an older one.
 export type Rate = { usd_sgd: string; as_of: string | null };
 export type Portfolio = { positions: Position[]; dividends: Dividend[]; trades: TradeRow[]; rate: Rate | null };
-// One number per day for each currency. Only drawn, so plain numbers.
+// One number per day, or per moment of the latest day, for each currency. Only drawn, so plain numbers.
+// What one stock did on one day, in the currency it trades in. base: the money at work that day.
+export type Move = { symbol: string; currency: string; value: number; profit: number; base: number };
 export type Performance = { days: string[]; lines: Record<string, { value: number[]; profit: number[] }>; latest: string | null; missing: string[] };
 export type Entry = { id: number; created_at: string; symbol: string; trade_id: string | null; note: string };
 // What the screenshot reader found. null = it could not tell.
@@ -108,6 +110,8 @@ export function useLoad<T>(key: string | null, load: () => Promise<T>, every = 0
   const subscribe = useCallback((notify: () => void) => (key === null ? () => {} : loader.start(notify, every, loud)), [loader, key, every, loud]);
   return { ...useSyncExternalStore(subscribe, loader.get), reload: loader.reload };
 }
+
+export type Loaded<T> = { data: T | null; error: string; reload: () => Promise<void> };
 
 // Prices pushed by the server as they change. Reconnects by itself if the connection drops.
 export function useLive(symbols: string[], onPrice?: () => void): Record<string, number> {

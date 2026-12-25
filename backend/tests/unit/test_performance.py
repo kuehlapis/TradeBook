@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal as D
 
 from portfolio_tracker.portfolio.models import Side, Trade
-from portfolio_tracker.portfolio.performance import History, Holding, measure, net, timeline
+from portfolio_tracker.portfolio.performance import History, Holding, intraday, measure, net, on_day, timeline
 
 
 def trade(when: str, side: Side, qty: str, price: str, account: str = "main", fee: str = "0") -> Trade:
@@ -124,3 +124,59 @@ def test_timeline_follows_buys_sells_splits_dividends_and_closed_exchanges() -> 
     assert lines["USD"].value == [1020, 1100, 1100, 580]  # no close on the 4th: as on the 3rd
     assert lines["USD"].profit == [19, 99, 99, 100 + 80 + 10 - 1]  # sold 10 at +10, 10 left at +8, 0.50 on 20 shares
     assert (lines["SGD"].value, lines["SGD"].profit) == ([0, 6, 7, 7], [0, 1, 2, 2])
+
+
+def test_intraday_starts_from_the_day_before_and_ends_at_the_days_profit() -> None:
+    def at(hour: int, minute: int = 0) -> datetime:
+        return datetime(2026, 12, 18, hour, minute, tzinfo=UTC)
+
+    held = trade("2026-12-01T15:00", Side.BUY, "10", "45", fee="1")
+    more = trade("2026-12-18T15:00", Side.BUY, "5", "52")
+    sold = [
+        dataclasses.replace(trade(d, s, "1", p), symbol="OLD", id=p)
+        for d, s, p in (("2026-01-05T15:00", Side.BUY, "10"), ("2026-02-05T15:00", Side.SELL, "17"))
+    ]
+    asia = dataclasses.replace(trade("2026-12-01T03:00", Side.BUY, "1", "4"), id="s", symbol="S.SI", currency="SGD")
+    new = dataclasses.replace(trade("2026-12-18T14:50", Side.BUY, "1", "7"), id="n", symbol="NEW")
+    unpriced = dataclasses.replace(held, id="u", symbol="U")
+    asked: list[set[str]] = []
+
+    def load(symbols: set[str]) -> dict[str, list[tuple[datetime, float]]]:
+        asked.append(symbols)
+        return {
+            "X": [(datetime(2026, 12, 17, 20, tzinfo=UTC), 1.0), (at(14, 35), 51.0), (at(15, 5), 53.0)],  # first: the day before
+            "S.SI": [(at(1, 5), 6.0)],
+            "NEW": [(at(14, 35), 6.0), (at(15, 5), 9.0)],
+        }
+
+    histories = {
+        "X": history(), "OLD": history(), "NEW": history(), "U": history(),
+        "S.SI": history(timezone="Asia/Singapore", previous_close=D(5)),
+    }  # fmt: skip
+    days, lines, missing = intraday([held, more, *sold, asia, new, unpriced], histories, load)
+    assert asked == [{"X", "S.SI", "NEW", "U"}]  # nothing left of OLD, so no prices needed
+    assert (days, missing) == ([at(1), at(1, 5), at(14, 30), at(14, 35), at(15, 5)], ["U"])
+    assert lines["USD"].value == [500, 500, 500, 510, 15 * 53 + 9]
+    start = 10 * 5 - 1 + 7
+    assert [p - start for p in lines["USD"].profit] == [0, 0, 0, 10, 10 * 3 + 5 * 1 + 2]
+    assert (lines["SGD"].value, lines["SGD"].profit) == ([5, 6, 6, 6, 6], [1, 2, 2, 2, 2])
+    assert intraday([], {}, lambda symbols: {}) == ([], {}, [])
+
+
+def test_one_days_moves_add_up_to_that_days_step_in_the_timeline() -> None:
+    d = [date(2026, 3, n) for n in (2, 3, 4)]
+    events = [
+        trade("2026-03-02T15:00", Side.BUY, "10", "50"),
+        trade("2026-03-03T15:00", Side.BUY, "2", "53", fee="1"),
+        dataclasses.replace(trade("2026-03-02T15:00", Side.BUY, "1", "5"), id="y", symbol="Y"),
+        dataclasses.replace(trade("2026-03-03T15:00", Side.SELL, "1", "9"), id="y2", symbol="Y"),
+    ]
+    histories = {"X": history(dividends=((d[1], D("0.5")),)), "Y": history()}
+    closes = {"X": [(d[0], 51.0), (d[1], 54.0), (d[2], 52.0)], "Y": [(d[0], 6.0), (d[1], 8.0), (d[2], 8.0)]}
+    x, y = on_day(events, histories, closes, d[1])
+    assert (x.value, x.profit, x.base) == (12 * 54, 30 + 5 + 2 - 1, 510 + 106)
+    assert (y.value, y.profit, y.base) == (0, 3, 6)  # sold that day
+    assert [m.symbol for m in on_day(events, histories, closes, d[2])] == ["X"]
+    _, lines, _ = timeline(events, histories, closes)
+    assert x.profit + y.profit == lines["USD"].profit[1] - lines["USD"].profit[0]
+    assert on_day(events, histories, closes, date(2026, 3, 1)) == []

@@ -1,5 +1,6 @@
 import dataclasses
 import uuid
+from calendar import timegm
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
@@ -370,7 +371,9 @@ def test_day_year_and_dividends(login: Callable[[str], TestClient]) -> None:
     assert login("vic").get("/api/portfolio").json() == {"positions": [], "dividends": [], "trades": [], "rate": rate}
 
 
-def test_performance_is_private_and_follows_the_broker(login: Callable[[str], TestClient]) -> None:
+def test_performance_is_private_and_follows_the_broker(
+    login: Callable[[str], TestClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
     c = login("wes")
     buy(c, "KO", "10", "50", ts="2025-03-03T15:00:00Z")
     buy(c, "KO", "1", "68", ts="2026-12-18T15:00:00Z", account="other")
@@ -384,6 +387,15 @@ def test_performance_is_private_and_follows_the_broker(login: Callable[[str], Te
     }
     other = c.get("/api/performance?account=other").json()
     assert (other["lines"], other["missing"]) == ({"USD": {"value": [69], "profit": [1]}}, [])
+    moves = c.get("/api/performance/2026-12-18").json()
+    assert moves == [{"symbol": "KO", "currency": "USD", "value": 759, "profit": 11, "base": 748}]
+    assert c.get("/api/performance/2026-12-18?account=other").json()[0]["profit"] == 1
+    assert login("xia").get("/api/performance/2026-12-18").json() == []
+    noon = timegm((2026, 12, 18, 12, 0, 0))  # New York's clock time
+    monkeypatch.setattr(api.market, "get_candles", lambda symbol, size: [{"time": noon, "close": 69.5}])
+    today = c.get("/api/performance?today=true").json()
+    assert today["days"] == ["2026-12-18T17:00:00Z", "2026-12-18T17:05:00Z"]
+    assert (today["lines"]["USD"]["profit"], today["latest"], today["missing"]) == ([185, 201.5], today["days"][-1], ["NOPE"])
     assert login("xia").get("/api/performance").json() == {"days": [], "lines": {}, "latest": None, "missing": []}
 
 

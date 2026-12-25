@@ -2,6 +2,7 @@
 
 import dataclasses
 from collections import deque
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -32,12 +33,26 @@ class History:
 
 
 Closes = list[tuple[date, float]]  # oldest first, in today's shares. Floats: these are only drawn
+TICK = timedelta(minutes=5)
+Ticks = list[tuple[datetime, float]]  # the price at the end of each 5 minutes, oldest first
+Points = dict[date, tuple[float, float]]  # value and profit on each day, or at each moment: a datetime is also a date
 
 
 @dataclass(frozen=True)
 class Line:
     value: list[float]
     profit: list[float]
+
+
+@dataclass(frozen=True)
+class Move:
+    """What one stock did on one day."""
+
+    symbol: str
+    currency: str
+    value: float  # when the day ended
+    profit: float
+    base: float  # money at work: the value when the day began plus anything bought
 
 
 @dataclass(frozen=True)
@@ -61,14 +76,12 @@ class Holding:
     day_start: Decimal | None = None  # net profit when the latest trading day began
     day_base: Decimal | None = None  # money at work that day: the value at its start plus anything bought since
     year_start: Decimal | None = None  # net profit when the year began
+    last_day: date | None = None  # the trading day those figures are for
     last_ex_date: date | None = None  # the stock's latest dividend, whether or not they held it then
 
 
 def measure(events: list[Event], histories: dict[str, History | None]) -> list[Holding]:
-    by_symbol: dict[str, list[Event]] = {}
-    for e in events:
-        by_symbol.setdefault(e.symbol, []).append(e)
-    return [h for symbol, own in by_symbol.items() for h in _measure_one(own, histories.get(symbol))]
+    return [h for symbol, own in _by_symbol(events).items() for h in _measure_one(own, histories.get(symbol))]
 
 
 def _measure_one(events: list[Event], history: History | None) -> list[Holding]:
@@ -97,6 +110,7 @@ def _measure_one(events: list[Event], history: History | None) -> list[Holding]:
                 day_start=net(before, history.previous_close),
                 day_base=bought + held * (history.previous_close or ZERO),
                 year_start=net(at_year.positions.get(key), history.year_end_close),
+                last_day=history.last_day,
                 last_ex_date=history.dividends[-1][0] if history.dividends else None,
             )
         )
@@ -123,37 +137,108 @@ def timeline(
     events: list[Event], histories: dict[str, History | None], closes: dict[str, Closes | None]
 ) -> tuple[list[date], dict[str, Line], list[str]]:
     """Each day's holdings value and net profit since the start, by currency, and the stocks left out for want of prices."""
-    by_symbol: dict[str, list[Event]] = {}
-    for e in events:
-        by_symbol.setdefault(e.symbol, []).append(e)
-    found: list[tuple[str, dict[date, tuple[float, float]]]] = []
-    missing = []
-    for symbol, own in by_symbol.items():
+    found, missing = [], []
+    for symbol, own in _by_symbol(events).items():
         history, prices = histories.get(symbol), closes.get(symbol)
         if history is None or not prices:
             missing.append(symbol)
         else:
-            found.append(_timeline_one(own, history, prices))
+            marks = [(day, history.midnight(day + timedelta(days=1)), close) for day, close in prices]
+            found.append(_follow(_with_dividends(own, history)[0], marks))
+    return *_add_up(found), sorted(missing)
+
+
+def on_day(events: list[Event], histories: dict[str, History | None], closes: dict[str, Closes | None], day: date) -> list[Move]:
+    """How each stock did on one day. They add up to that day's step in timeline."""
+    out = []
+    for symbol, own in _by_symbol(events).items():
+        history, prices = histories.get(symbol), closes.get(symbol)
+        if history is None or not prices:
+            continue
+        own = _with_dividends(own, history)[0]
+        marks = [(d, history.midnight(d + timedelta(days=1)), close) for d, close in prices if d <= day]
+        currency, points = _follow(own, marks)
+        if day not in points:  # its exchange was closed, or it wasn't bought yet
+            continue
+        value, profit = points.pop(day)
+        value_before, profit_before = next(reversed(points.values()), (0.0, 0.0))
+        since = marks[-2][1] if len(marks) > 1 else None  # trades made while the exchange was closed count too
+        bought = sum(
+            float(e.quantity * e.price)
+            for e in own
+            if isinstance(e, Trade) and e.side == Side.BUY and e.ts < marks[-1][1] and (since is None or e.ts >= since)
+        )
+        if value or value_before or bought or profit != profit_before:  # else sold before that day
+            out.append(Move(symbol, currency, value, profit - profit_before, value_before + bought))
+    return out
+
+
+def intraday(
+    events: list[Event], histories: dict[str, History | None], load: Callable[[set[str]], dict[str, Ticks]]
+) -> tuple[list[date], dict[str, Line], list[str]]:
+    """As timeline, but through each stock's latest trading day. The first point is how that day began."""
+    today, sold = {}, []
+    missing = []
+    for symbol, own in _by_symbol(events).items():
+        history = histories.get(symbol)
+        if history is None:
+            missing.append(symbol)
+            continue
+        own = _with_dividends(own, history)[0]
+        start = history.midnight(history.last_day)
+        held = any(p.quantity != 0 for p in PortfolioEngine.replay(own).positions.values())
+        if held or any(e.ts >= start for e in own):
+            today[symbol] = own, history, start
+        else:  # its profit no longer moves, so it needs no prices
+            sold.append(_follow(own, [(start, start, 0.0)]))
+    ticks = load(set(today))
+    found = []
+    for symbol, (own, history, start) in today.items():
+        moments = [(at, price) for at, price in ticks.get(symbol, []) if at.astimezone(start.tzinfo).date() == history.last_day]
+        if history.previous_close is None or not moments:
+            missing.append(symbol)
+            continue
+        opening = moments[0][0] - TICK
+        marks = [(opening, start, float(history.previous_close)), *((at, at, price) for at, price in moments)]
+        currency, points = _follow(own, marks)
+        found.append((currency, points if opening in points else {opening: (0.0, 0.0), **points}))  # first bought that day
+    # Exchanges open at different times: until its own does, a stock counts as it began the day.
+    first = min((at for _, points in found for at in points), default=None)
+    if first is None:
+        return [], {}, sorted(missing)
+    found = [(currency, {first: next(iter(points.values())), **points}) for currency, points in found]
+    found += [(currency, {first: next(iter(points.values()))}) for currency, points in sold]
+    return *_add_up(found), sorted(missing)
+
+
+def _by_symbol(events: list[Event]) -> dict[str, list[Event]]:
+    out: dict[str, list[Event]] = {}
+    for e in events:
+        out.setdefault(e.symbol, []).append(e)
+    return out
+
+
+def _add_up(found: list[tuple[str, Points]]) -> tuple[list[date], dict[str, Line]]:
     days = sorted({day for _, points in found for day in points})
     lines: dict[str, Line] = {}
     for currency, points in found:
         line = lines.setdefault(currency, Line([0.0] * len(days), [0.0] * len(days)))
         value = profit = 0.0
         for i, day in enumerate(days):
-            value, profit = points.get(day, (value, profit))  # its exchange was closed: as on the day before
+            value, profit = points.get(day, (value, profit))  # its exchange was closed: as it was before
             line.value[i] += value
             line.profit[i] += profit
-    return days, lines, sorted(missing)
+    return days, lines
 
 
-def _timeline_one(events: list[Event], history: History, closes: Closes) -> tuple[str, dict[date, tuple[float, float]]]:
-    todo = deque(sorted(_with_dividends(events, history)[0], key=lambda e: e.ts))
+def _follow(events: list[Event], marks: Sequence[tuple[date, datetime, float]]) -> tuple[str, Points]:
+    """One stock's value and profit at each mark: what to call it, the moment before which trades count, and the price."""
+    todo = deque(sorted(events, key=lambda e: e.ts))
     currency = next(e.currency for e in todo if not isinstance(e, Split))
     engine = PortfolioEngine()
-    out = {}
+    out: Points = {}
     shares = rest = 0.0
-    for day, close in closes:
-        end = history.midnight(day + timedelta(days=1))
+    for name, end, price in marks:
         if todo and todo[0].ts < end:
             while todo and todo[0].ts < end:
                 engine.apply(todo.popleft())
@@ -161,7 +246,7 @@ def _timeline_one(events: list[Event], history: History, closes: Closes) -> tupl
             shares = float(sum((p.quantity for p in held), ZERO))
             rest = float(sum((p.net_pnl(ZERO) for p in held), ZERO))  # the part of the profit that no price changes
         if engine.positions:
-            out[day] = (shares * close, rest + shares * close)
+            out[name] = (shares * price, rest + shares * price)
     return currency, out
 
 
