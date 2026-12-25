@@ -10,6 +10,7 @@ import { Journal, tradeJournal } from "./Journal";
 import { Home, Markets, NEWS } from "./Market";
 import { MarketNotices } from "./MarketNotices";
 import { OverTime } from "./OverTime";
+import { FEW, ShowMore } from "./ShowMore";
 import { canRead, ScreenshotImport } from "./ScreenshotImport";
 import { TradeForm } from "./TradeForm";
 
@@ -538,6 +539,9 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
   const trades = [...logged].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts)); // they arrive in the order they were logged
   const [period, setPeriod] = useState(""); // "" is all time, "2026" a year, "2026-12" a month
   const [symbol, setSymbol] = useState("");
+  const [tradeLimit, setTradeLimit] = useState(FEW);
+  const [closedLimit, setClosedLimit] = useState(FEW);
+  const startOver = () => { setTradeLimit(FEW); setClosedLimit(FEW); }; // a new filter starts with the newest again
   const explained = useLoad("journal", () => api<Entry[]>("/journal")).data?.map((e) => e.trade_id) ?? []; // trades with a journal entry
   const months = [...new Set(trades.map((t) => monthOf(t.ts)))].sort().reverse();
   const years = [...new Set(months.map((m) => m.slice(0, 4)))];
@@ -558,7 +562,7 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
     <>
       <div className="filters">
         <label>Period
-          <select value={when} onChange={(e) => setPeriod(e.target.value)}>
+          <select value={when} onChange={(e) => { setPeriod(e.target.value); startOver(); }}>
             <option value="">All time</option>
             {years.map((y) => (
               <optgroup key={y} label={y}>
@@ -571,7 +575,7 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
           </select>
         </label>
         <label>Symbol
-          <select value={which} onChange={(e) => setSymbol(e.target.value)}>
+          <select value={which} onChange={(e) => { setSymbol(e.target.value); startOver(); }}>
             <option value="">All symbols</option>
             {symbols.map((s) => <option key={s}>{s}</option>)}
           </select>
@@ -589,7 +593,7 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
                 <tr><th>Closed</th><th>Symbol</th><th>Broker</th><th>Currency</th><th className="r">Realised</th><th className="r">Dividends</th><th className="r">Fees</th><th className="r">Overall profit</th></tr>
               </thead>
               <tbody>
-                {closed.map((p) => (
+                {closed.slice(0, closedLimit).map((p) => (
                   <tr key={`${p.account}/${p.symbol}`}>
                     <td>{new Date(p.closed).toLocaleDateString(undefined, { dateStyle: "medium" })}</td>
                     <th scope="row"><span className="named"><Logo symbol={p.symbol} name={p.symbol} /><a href={`#/stock/${encodeURIComponent(p.symbol)}`}>{p.symbol}</a></span></th>
@@ -605,6 +609,7 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
             </table>
           </div>
         )}
+        <ShowMore what="closed positions" total={closed.length} limit={closedLimit} onLimit={setClosedLimit} />
       </section>
       {editing && <TradeForm key={editing.id} editing={editing} positions={positions} brokers={brokers} onClose={() => setEditing(null)} onSaved={(message) => { setChanged(message); setEditing(null); onChanged(); }} />}
       <section>
@@ -617,7 +622,7 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
               <tr><th>Date</th><th>Symbol</th><th>Side</th><th className="r">Quantity</th><th className="r">Price</th><th className="r">Fee</th><th>Broker</th><th>Notes</th><th><span className="sr-only">Change</span></th></tr>
             </thead>
             <tbody>
-              {shownTrades.map((t) => (
+              {shownTrades.slice(0, tradeLimit).map((t) => (
                 <tr key={t.id}>
                   <td>{new Date(t.ts).toLocaleDateString(undefined, { dateStyle: "medium" })}</td>
                   <th scope="row"><span className="named"><Logo symbol={t.symbol} name={t.symbol} /><a href={`#/stock/${encodeURIComponent(t.symbol)}`}>{t.symbol}</a></span></th>
@@ -634,6 +639,7 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
           </table>
         </div>
         )}
+        <ShowMore what="trades" total={shownTrades.length} limit={tradeLimit} onLimit={setTradeLimit} />
       </section>
     </>
   );
