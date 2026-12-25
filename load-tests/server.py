@@ -1,7 +1,7 @@
 """The real app. Only the two calls to Yahoo are replaced, so the cache, Redis and database work as they do live."""
 
 import time
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -32,6 +32,12 @@ def past(symbol: str) -> dict[str, Any]:
     }
 
 
+def closes(symbol: str) -> list[tuple[str, float]]:
+    time.sleep(YAHOO_SECONDS)
+    return [((date.today() - timedelta(days=n)).isoformat(), 100.0) for n in range(365, -1, -1)]
+
+
 prices._fetch = price
+history._fetch_closes = closes
 history._fetch = past
 app = create_app()

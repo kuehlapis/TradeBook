@@ -1,6 +1,7 @@
 """Day, year-to-date and dividend figures, worked out from a user's events and each stock's price history."""
 
 import dataclasses
+from collections import deque
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -28,6 +29,15 @@ class History:
 
     def midnight(self, day: date) -> datetime:
         return datetime(day.year, day.month, day.day, tzinfo=ZoneInfo(self.timezone))
+
+
+Closes = list[tuple[date, float]]  # oldest first, in today's shares. Floats: these are only drawn
+
+
+@dataclass(frozen=True)
+class Line:
+    value: list[float]
+    profit: list[float]
 
 
 @dataclass(frozen=True)
@@ -64,18 +74,7 @@ def measure(events: list[Event], histories: dict[str, History | None]) -> list[H
 def _measure_one(events: list[Event], history: History | None) -> list[Holding]:
     if history is None:
         return [Holding(p, []) for p in PortfolioEngine.replay(events).positions.values()]
-    events = [_in_todays_shares(e, history) if isinstance(e, Trade) else e for e in events]
-    payments: dict[str, list[Payment]] = {}
-    if not any(isinstance(e, Dividend) for e in events):  # dividends someone recorded beat the ones worked out here
-        trades = [e for e in events if isinstance(e, Trade)]
-        for account, currency in {t.account: t.currency for t in trades}.items():
-            payments[account] = _payments([t for t in trades if t.account == account], history)
-            events += [
-                Dividend(f"{account}/{p.ex_date}", history.midnight(p.ex_date), account, trades[0].symbol, p.amount, currency)
-                for p in payments[account]
-                if not p.upcoming and p.amount is not None and p.amount > 0
-            ]
-
+    events, payments = _with_dividends(events, history)
     day = history.midnight(history.last_day)
     at_day = PortfolioEngine.replay([e for e in events if e.ts < day])
     at_year = PortfolioEngine.replay([e for e in events if e.ts < history.midnight(date(history.year, 1, 1))])
@@ -102,6 +101,68 @@ def _measure_one(events: list[Event], history: History | None) -> list[Holding]:
             )
         )
     return out
+
+
+def _with_dividends(events: list[Event], history: History) -> tuple[list[Event], dict[str, list[Payment]]]:
+    """One stock's events in today's shares, with the dividends it paid added, and each account's payments."""
+    events = [_in_todays_shares(e, history) if isinstance(e, Trade) else e for e in events]
+    payments: dict[str, list[Payment]] = {}
+    if not any(isinstance(e, Dividend) for e in events):  # dividends someone recorded beat the ones worked out here
+        trades = [e for e in events if isinstance(e, Trade)]
+        for account, currency in {t.account: t.currency for t in trades}.items():
+            payments[account] = _payments([t for t in trades if t.account == account], history)
+            events += [
+                Dividend(f"{account}/{p.ex_date}", history.midnight(p.ex_date), account, trades[0].symbol, p.amount, currency)
+                for p in payments[account]
+                if not p.upcoming and p.amount is not None and p.amount > 0
+            ]
+    return events, payments
+
+
+def timeline(
+    events: list[Event], histories: dict[str, History | None], closes: dict[str, Closes | None]
+) -> tuple[list[date], dict[str, Line], list[str]]:
+    """Each day's holdings value and net profit since the start, by currency, and the stocks left out for want of prices."""
+    by_symbol: dict[str, list[Event]] = {}
+    for e in events:
+        by_symbol.setdefault(e.symbol, []).append(e)
+    found: list[tuple[str, dict[date, tuple[float, float]]]] = []
+    missing = []
+    for symbol, own in by_symbol.items():
+        history, prices = histories.get(symbol), closes.get(symbol)
+        if history is None or not prices:
+            missing.append(symbol)
+        else:
+            found.append(_timeline_one(own, history, prices))
+    days = sorted({day for _, points in found for day in points})
+    lines: dict[str, Line] = {}
+    for currency, points in found:
+        line = lines.setdefault(currency, Line([0.0] * len(days), [0.0] * len(days)))
+        value = profit = 0.0
+        for i, day in enumerate(days):
+            value, profit = points.get(day, (value, profit))  # its exchange was closed: as on the day before
+            line.value[i] += value
+            line.profit[i] += profit
+    return days, lines, sorted(missing)
+
+
+def _timeline_one(events: list[Event], history: History, closes: Closes) -> tuple[str, dict[date, tuple[float, float]]]:
+    todo = deque(sorted(_with_dividends(events, history)[0], key=lambda e: e.ts))
+    currency = next(e.currency for e in todo if not isinstance(e, Split))
+    engine = PortfolioEngine()
+    out = {}
+    shares = rest = 0.0
+    for day, close in closes:
+        end = history.midnight(day + timedelta(days=1))
+        if todo and todo[0].ts < end:
+            while todo and todo[0].ts < end:
+                engine.apply(todo.popleft())
+            held = engine.positions.values()
+            shares = float(sum((p.quantity for p in held), ZERO))
+            rest = float(sum((p.net_pnl(ZERO) for p in held), ZERO))  # the part of the profit that no price changes
+        if engine.positions:
+            out[day] = (shares * close, rest + shares * close)
+    return currency, out
 
 
 def net(position: Position | None, mark: Decimal | None) -> Decimal | None:

@@ -2,7 +2,7 @@ import dataclasses
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal as D
 from pathlib import Path
 from typing import Any
@@ -16,7 +16,7 @@ from portfolio_tracker import api
 from portfolio_tracker.api import create_app
 from portfolio_tracker.portfolio.performance import History
 
-PRICES = {"AAPL": D("130"), "D05.SI": D("40"), "KO": D("70")}
+PRICES = {"AAPL": D("130"), "D05.SI": D("40"), "KO": D("70"), "USDSGD=X": D("1.3")}
 HISTORIES = {
     "KO": History(
         timezone="America/New_York",
@@ -50,6 +50,9 @@ def app(pg_url: str) -> Any:
         get_prices=lambda syms: {s: PRICES.get(s) for s in syms},
         get_market=lambda: {"indices": [], "news": []},
         get_histories=lambda syms: {s: HISTORIES.get(s) for s in syms},
+        get_closes=lambda syms: {
+            s: [(date(2026, 12, 17), 68.0), (date(2026, 12, 18), 69.0)] if s == "KO" else None for s in syms
+        },
     )
 
 
@@ -360,10 +363,36 @@ def test_day_year_and_dividends(login: Callable[[str], TestClient]) -> None:
     assert (D(p["dividends"]), D(p["ytd"]), D(p["net_pnl"])) == (5, 105, 204)
     rows = c.get("/api/dividends").json()
     assert [(r["ex_date"], D(r["amount"]), r["upcoming"]) for r in rows] == [("2027-03-12", 5, True), ("2026-06-12", 5, False)]
-    everything = {"positions": [p], "dividends": rows, "trades": c.get("/api/trades").json()}
+    rate = {"usd_sgd": "1.3", "as_of": None}
+    everything = {"positions": [p], "dividends": rows, "trades": c.get("/api/trades").json(), "rate": rate}
     assert c.get("/api/portfolio").json() == everything
     assert login("vic").get("/api/dividends").json() == []
-    assert login("vic").get("/api/portfolio").json() == {"positions": [], "dividends": [], "trades": []}
+    assert login("vic").get("/api/portfolio").json() == {"positions": [], "dividends": [], "trades": [], "rate": rate}
+
+
+def test_performance_is_private_and_follows_the_broker(login: Callable[[str], TestClient]) -> None:
+    c = login("wes")
+    buy(c, "KO", "10", "50", ts="2025-03-03T15:00:00Z")
+    buy(c, "KO", "1", "68", ts="2026-12-18T15:00:00Z", account="other")
+    buy(c, "NOPE", "1", "1", ts="2025-03-03T15:00:00Z")
+    both = c.get("/api/performance").json()
+    assert both == {
+        "days": ["2026-12-17", "2026-12-18"],
+        "lines": {"USD": {"value": [680, 759], "profit": [185, 196]}},  # 5 of it is the dividend
+        "latest": "2026-12-18",
+        "missing": ["NOPE"],
+    }
+    other = c.get("/api/performance?account=other").json()
+    assert (other["lines"], other["missing"]) == ({"USD": {"value": [69], "profit": [1]}}, [])
+    assert login("xia").get("/api/performance").json() == {"days": [], "lines": {}, "latest": None, "missing": []}
+
+
+def test_last_exchange_rate_is_kept_for_when_yahoo_fails(pg_url: str, login: Callable[[str], TestClient]) -> None:
+    login("yan").get("/api/portfolio")  # saves today's rate
+    down = client(create_app(pg_url, "test-secret", get_prices=dict.fromkeys))
+    down.post("/api/auth/register", json={"email": new_email("zoe"), "password": "correct horse"})
+    rate = down.get("/api/portfolio").json()["rate"]
+    assert (rate["usd_sgd"], rate["as_of"]) == ("1.3", datetime.now(UTC).date().isoformat())
 
 
 def test_watchlist_is_saved_private_and_limited(
@@ -818,3 +847,12 @@ def test_the_website_may_only_run_its_own_code(pg_url: str, tmp_path: Path, monk
             "connect-src 'self' https://tradebook.blob.core.windows.net",
             "frame-ancestors 'none'",
         } <= set(policy)
+
+
+def test_market_events_follow_what_is_held(login: Callable[[str], TestClient], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api.market_calendar, "get_closures", lambda markets, now: sorted(markets))
+    monkeypatch.setattr(api.market_calendar, "get_news", lambda now: [])
+    c = login("abe")
+    assert c.get("/api/events").json() == {"closures": ["US"], "news": []}
+    buy(c, "D05.SI", currency="SGD")
+    assert c.get("/api/events").json()["closures"] == ["Singapore"]

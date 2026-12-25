@@ -3,10 +3,13 @@ import { DividendSources } from "./DividendSources";
 import { Logo, LogoCredit } from "./Logo";
 import { Telegram } from "./Telegram";
 import { api, useLive, useLoad, ApiError, type Dividend, type Entry, type Portfolio as PortfolioData, type Position, type TradeRow, type User } from "./api";
+import { convertDividend, convertPosition, CURRENCIES, type Currency, type Shown } from "./convert";
 import { day, isOpen, money, netPnl, num, signed, tone } from "./format";
 import dusk from "./assets/dusk.jpg";
 import { Journal, tradeJournal } from "./Journal";
 import { Home, Markets, NEWS } from "./Market";
+import { MarketNotices } from "./MarketNotices";
+import { PerformanceChart } from "./PerformanceChart";
 import { canRead, ScreenshotImport } from "./ScreenshotImport";
 import { TradeForm } from "./TradeForm";
 
@@ -96,7 +99,6 @@ export default function App() {
             }
           />
         )}
-        <LogoCredit />
       </>
     );
   }
@@ -127,6 +129,7 @@ export default function App() {
         </div>
       </header>
       <main className="wrap">
+        <MarketNotices />
         {detail}
         {!detail && page === "#/" && <Markets news={hash === NEWS} />}
         {!detail && page === "#/portfolio" && <Portfolio history={hash === HISTORY} saves={saves} onExpired={signOut} onUpload={() => { if (!upload) setUpload({ ready: canRead(), sentId: null }); setUploadOpen(true); }} />}
@@ -137,7 +140,6 @@ export default function App() {
       {upload && (
         <ScreenshotImport key={upload.sentId} {...upload} open={uploadOpen} onOpen={setUploadOpen} onSaved={() => setSaves((n) => n + 1)} onClose={() => { if (review) window.location.hash = "#/portfolio"; setUpload(null); }} />
       )}
-      <LogoCredit />
     </>
   );
 }
@@ -303,6 +305,7 @@ function Profile({ user, hash, onUser, onSignOut }: { user: User; hash: string; 
               {changed ? <p role="status">Password changed.</p> : <ChangePassword onChanged={(u) => { onUser(u); setChanged(true); }} />}
             </section>
           ) : <Telegram />}
+          <LogoCredit />
         </>
       ) : (
         <section className="stack">
@@ -342,11 +345,14 @@ function Portfolio({ history, saves, onExpired, onUpload }: { history: boolean; 
   const here = (row: { account: string }) => broker === null || row.account === broker;
   const positions = data?.positions.filter(here) ?? [];
   const trades = data?.trades.filter(here) ?? [];
-  const currencies = [...new Set(positions.map((p) => p.currency))].sort(); // never added together, so totals show one at a time
-  const [chosen, setChosen] = useState("");
-  const ccy = currencies.includes(chosen) ? chosen : currencies[0];
-  const totals = positions.filter((p) => p.currency === ccy);
-  const open = positions.filter(isOpen);
+  const [chosen, setChosen] = useState<Currency>("USD");
+  const rate = data?.rate ?? null;
+  const traded = [...new Set(positions.map((p) => p.currency))];
+  // Without a rate, amounts in one currency can still be added up. In two, there is no total to show.
+  const ccy = rate ? chosen : traded.length === 1 ? traded[0] : null;
+  const totals = positions.map((p) => convertPosition(p, ccy ?? p.currency, rate));
+  const dividends = (data?.dividends.filter(here) ?? []).map((d) => convertDividend(d, ccy ?? d.currency, rate));
+  const open = totals.filter(isOpen);
 
   return (
     <>
@@ -389,13 +395,19 @@ function Portfolio({ history, saves, onExpired, onUpload }: { history: boolean; 
           )}
           {history ? <History positions={positions} trades={trades} brokers={brokers} onChanged={refresh} /> : (
             <>
-              {currencies.length > 1 && (
-                <div className="ranges brokers" role="group" aria-label="Currency of the totals">
-                  {currencies.map((c) => <button key={c} className="range" aria-pressed={c === ccy} onClick={() => setChosen(c)}>{c}</button>)}
+              {rate && (
+                <div className="ranges brokers" role="group" aria-label="Show amounts in">
+                  {CURRENCIES.map((c) => <button key={c} className="range" aria-pressed={c === ccy} onClick={() => setChosen(c)}>{c}</button>)}
+                  <span className="muted">1 USD = {num(rate.usd_sgd)} SGD{rate.as_of && ` on ${day(rate.as_of)}, the last rate we could load`}</span>
                 </div>
               )}
-              <Summary ccy={ccy} rows={totals} dividends={data.dividends.filter(here)} />
-              {broker === null && brokers.length > 1 && <Brokers positions={totals} />}
+              {ccy ? (
+                <>
+                  <Summary ccy={ccy} rows={totals} dividends={dividends} />
+                  <PerformanceChart key={broker} broker={broker} trades={data.trades.length} positions={totals} ccy={ccy} rate={rate} />
+                  {broker === null && brokers.length > 1 && <Brokers positions={totals} />}
+                </>
+              ) : <p className="muted" role="status">Totals need the USD to SGD exchange rate, which couldn’t be loaded. Trying again every 30 seconds.</p>}
               <section className="ledger">
                 <div className="section-head">
                   <h2>Positions</h2>
@@ -404,7 +416,7 @@ function Portfolio({ history, saves, onExpired, onUpload }: { history: boolean; 
                 {open.length === 0 ? <p className="muted">No open positions.</p> : <PositionsTable rows={open} />}
                 <LeftOut rows={totals} />
               </section>
-              <Dividends rows={data.dividends.filter(here)} held={open} trades={trades} />
+              <Dividends rows={dividends} held={open} trades={trades} />
             </>
           )}
         </>
@@ -413,14 +425,14 @@ function Portfolio({ history, saves, onExpired, onUpload }: { history: boolean; 
   );
 }
 
-// One row per currency: adding USD to SGD would give a meaningless total.
-function Summary({ ccy, rows, dividends }: { ccy: string; rows: Position[]; dividends: Dividend[] }) {
+// Everything here is already in `ccy`.
+function Summary({ ccy, rows, dividends }: { ccy: string; rows: Shown["positions"]; dividends: Shown["dividends"] }) {
   const [showing, setShowing] = useState(false);
   const sum = (rows: Position[], pick: (p: Position) => string | null) => rows.reduce((total, p) => total + Number(pick(p) ?? 0), 0);
   const priced = rows.filter((p) => p.unrealised !== null);
   const cost = priced.reduce((total, p) => total + Math.abs(Number(p.cost)), 0);
   const dated = rows.filter((p) => p.day !== null);
-  const next = dividends.filter((d) => d.upcoming && d.currency === ccy).at(-1); // newest first, so the last is the soonest
+  const next = dividends.filter((d) => d.upcoming).at(-1); // newest first, so the last is the soonest
   const profit = (name: string, pick: (p: Position) => string | null, base = 0) => {
     const known = rows.some((p) => pick(p) !== null);
     const value = sum(rows, pick);
@@ -623,7 +635,7 @@ function History({ positions, trades: logged, brokers, onChanged }: { positions:
 // A guessed date is only good to the month.
 const exDate = (d: Dividend, year = true) => (d.guessed ? new Date(d.ex_date).toLocaleDateString(undefined, { timeZone: "UTC", month: "short", year: "numeric" }) : day(d.ex_date, year));
 
-function Dividends({ rows, held, trades }: { rows: Dividend[]; held: Position[]; trades: TradeRow[] }) {
+function Dividends({ rows, held, trades }: { rows: Shown["dividends"]; held: Position[]; trades: TradeRow[] }) {
   // Stocks that last paid before the first trade in them: often the date of that trade is wrong.
   const late = held.flatMap((p) => {
     const first = trades.filter((t) => t.symbol === p.symbol && t.account === p.account).map((t) => t.ts).sort()[0];
@@ -631,10 +643,11 @@ function Dividends({ rows, held, trades }: { rows: Dividend[]; held: Position[];
   });
   return (
     <section>
-      <div className="section-head">
+      <details className="fold">
+      <summary>
         <h2>Dividends</h2>
-        <span className="muted">Worked out from the shares you held, before any tax</span>
-      </div>
+        <span className="muted">{rows.length === 0 ? "None so far" : "Worked out from the shares you held, before any tax"}</span>
+      </summary>
       {rows.length === 0 ? <p className="muted">None so far.</p> : (
         <div className="scroll" tabIndex={0} role="region" aria-label="Dividends">
           <table>
@@ -645,10 +658,10 @@ function Dividends({ rows, held, trades }: { rows: Dividend[]; held: Position[];
               {rows.map((d) => (
                 <tr key={`${d.account}/${d.symbol}/${d.ex_date}`}>
                   <td>{exDate(d)}{d.upcoming && <span className="muted"> {d.guessed ? "Estimate" : "Upcoming"}</span>}</td>
-                  <th scope="row"><a href={`#/stock/${encodeURIComponent(d.symbol)}`}>{d.symbol}</a></th>
+                  <th scope="row"><span className="named"><Logo symbol={d.symbol} name={d.symbol} /><a href={`#/stock/${encodeURIComponent(d.symbol)}`}>{d.symbol}</a></span></th>
                   <td>{d.account}</td>
                   <td className="r">{num(d.shares)}</td>
-                  <td className="r">{d.per_share === null ? "—" : num(d.per_share)}</td>
+                  <td className="r">{d.per_share === null ? "—" : `${d.traded} ${num(d.per_share)}`}</td>
                   <td className="r">{d.upcoming && d.amount !== null && <span className="muted">Estimate </span>}{money(d.amount, d.currency)}</td>
                   <td>{d.pay_date ? day(d.pay_date) : "—"}</td>
                 </tr>
@@ -657,15 +670,16 @@ function Dividends({ rows, held, trades }: { rows: Dividend[]; held: Position[];
           </table>
         </div>
       )}
+      <p className="muted note">You get a dividend if you held the share before its ex-date, so it counts as profit from that day. An estimated amount is the same as last time, and an estimated date is based on last year’s.</p>
+      </details>
       {late.map((p) => (
         <p key={`${p.account}/${p.symbol}`}>{p.symbol} last paid on {day(p.paid)}, before your first trade at {p.account} on {new Date(p.first).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}, so it isn’t counted. Wrong date? <a className="more" href="#/portfolio/history">Edit the trade in History</a></p>
       ))}
-      <p className="muted note">You get a dividend if you held the share before its ex-date, so it counts as profit from that day. An estimated amount is the same as last time, and an estimated date is based on last year’s.</p>
     </section>
   );
 }
 
-function PositionsTable({ rows }: { rows: Position[] }) {
+function PositionsTable({ rows }: { rows: Shown["positions"] }) {
   return (
     <div className="scroll" tabIndex={0} role="region" aria-label="Positions">
       <table className="steady positions-table">
@@ -680,7 +694,7 @@ function PositionsTable({ rows }: { rows: Position[] }) {
             <tr key={`${p.account}/${p.symbol}`}>
               <th scope="row"><span className="named"><Logo symbol={p.symbol} name={p.symbol} /><a href={`#/stock/${encodeURIComponent(p.symbol)}`}>{p.symbol}</a></span><small>{p.account}</small></th>
               <td className="r">{num(p.quantity)}</td>
-              <td className="r">{p.price === null ? <span className="muted">No price</span> : money(p.price)}<small>avg {money(p.average_cost)}</small></td>
+              <td className="r">{p.price === null ? <span className="muted">No price</span> : money(p.price, p.traded)}<small>avg {money(p.average_cost)}</small></td>
               <td className="r">{money(p.market_value, p.currency)}</td>
               <td className={`r ${tone(p.day)}`}>{signed(p.day)}</td>
               <td className={`r ${tone(p.unrealised)}`}>{signed(p.unrealised)}{openPct(p) !== null && <small>{signed(openPct(p))}%</small>}</td>

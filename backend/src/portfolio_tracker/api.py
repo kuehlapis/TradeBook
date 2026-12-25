@@ -38,13 +38,14 @@ from sqlalchemy.exc import OperationalError
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
-from portfolio_tracker import azure_jobs, discussion, history, live, market, prices, screenshots, telegram
+from portfolio_tracker import azure_jobs, discussion, history, live, market, market_calendar, prices, screenshots, telegram
 from portfolio_tracker.passwords import DUMMY_HASH, hash_password, verify_password
 from portfolio_tracker.portfolio import db
 from portfolio_tracker.portfolio.engine import PortfolioEngine
-from portfolio_tracker.portfolio.models import PortfolioError, Side, Trade
-from portfolio_tracker.portfolio.performance import History, Holding, measure, net
+from portfolio_tracker.portfolio.models import PortfolioError, Side, Split, Trade
+from portfolio_tracker.portfolio.performance import Closes, History, Holding, measure, net, timeline
 
+USD_SGD = "USDSGD=X"  # Yahoo's name for how many SGD one USD buys
 WEB_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 
 # What the website may load, and from where. Anything new from another site must be added here, or browsers block it.
@@ -144,6 +145,7 @@ def create_app(
     get_prices: Callable[[set[str]], dict[str, Decimal | None]] = prices.get_prices,
     get_market: Callable[[], dict[str, Any]] = market.get_market,
     get_histories: Callable[[set[str]], dict[str, History | None]] | None = None,  # default: Yahoo, backed by the database
+    get_closes: Callable[[set[str]], dict[str, Closes | None]] = history.get_closes,
     read_picture: Callable[[bytes, str], dict[str, Any]] = screenshots.read_screenshot,
 ) -> FastAPI:
     database_url = database_url or os.environ.get("PT_DATABASE_URL")
@@ -170,6 +172,19 @@ def create_app(
             db.save_history(conn, symbol, value)
 
     get_histories = get_histories or partial(history.get_histories, saved=(load_history, save_history))
+
+    rate_saved: list[date] = []  # the last day this process saved the exchange rate
+
+    def usd_sgd(rate: Decimal | None) -> dict[str, Any] | None:
+        """The rate, or if Yahoo has none the last one saved, with its date. The saved copy survives a restart."""
+        key = "rate:USDSGD"  # shares the table of price histories; no stock symbol has a colon
+        if rate is None:
+            return load_history(key)
+        today = datetime.now(UTC).date()
+        if rate_saved != [today]:
+            save_history(key, {"usd_sgd": str(rate), "as_of": today.isoformat()})
+            rate_saved[:] = [today]
+        return {"usd_sgd": rate, "as_of": None}
 
     app = FastAPI(title="TradeBook")
 
@@ -572,14 +587,42 @@ def create_app(
         with engine.connect() as conn:
             events = db.load(conn, user_id)
         held = measure(events, get_histories({e.symbol for e in events}))
-        return {"positions": position_rows(held), "dividends": dividend_rows(held), "trades": trade_rows(events)}
+        marks = get_prices(open_symbols(held) | {USD_SGD})
+        return {
+            "positions": position_rows(held, marks),
+            "dividends": dividend_rows(held),
+            "trades": trade_rows(events),
+            "rate": usd_sgd(marks.get(USD_SGD)),
+        }
+
+    @app.get("/api/performance")
+    def performance(user_id: User, account: str | None = None) -> dict[str, Any]:
+        """The portfolio's value and profit on each past day, for its chart. Currencies are kept apart: the page converts them."""
+        with engine.connect() as conn:
+            events = db.load(conn, user_id)
+        symbols = {e.symbol for e in events if account is None or isinstance(e, Split) or e.account == account}
+        events = [e for e in events if e.symbol in symbols and (account is None or isinstance(e, Split) or e.account == account)]
+        histories = get_histories(symbols)
+        days, lines, missing = timeline(events, histories, get_closes(symbols))
+        return {
+            "days": days,
+            "lines": {
+                currency: {"value": [round(v, 2) for v in line.value], "profit": [round(v, 2) for v in line.profit]}
+                for currency, line in lines.items()
+            },
+            "latest": max((h.last_day for h in histories.values() if h), default=None),  # may be newer than the last of `days`
+            "missing": missing,
+        }
 
     @app.get("/api/positions")
     def positions(user_id: User) -> list[dict[str, Any]]:
-        return position_rows(holdings(user_id))
+        held = holdings(user_id)
+        return position_rows(held, get_prices(open_symbols(held)))
 
-    def position_rows(held: list[Holding]) -> list[dict[str, Any]]:
-        marks = get_prices({h.position.symbol for h in held if h.position.quantity != 0})
+    def open_symbols(held: list[Holding]) -> set[str]:
+        return {h.position.symbol for h in held if h.position.quantity != 0}
+
+    def position_rows(held: list[Holding], marks: dict[str, Decimal | None]) -> list[dict[str, Any]]:
         out = []
         for h in held:
             p = h.position
@@ -671,6 +714,17 @@ def create_app(
             }
             for symbol, e in zip(own, market.get_all_earnings(own), strict=True)
         ]
+
+    @app.get("/api/events")
+    def market_events(user_id: User) -> dict[str, Any]:
+        """Market holidays where this user holds stocks, and important US economic news."""
+        with engine.connect() as conn:
+            symbols = held_by(conn, user_id)
+        now = datetime.now(UTC)
+        return {
+            "closures": market_calendar.get_closures(market_calendar.markets_of(symbols), now),
+            "news": market_calendar.get_news(now),
+        }
 
     @app.get("/api/news")
     def get_news(user_id: User) -> dict[str, Any]:

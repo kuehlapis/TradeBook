@@ -133,3 +133,15 @@ def test_alpha_vantage_is_the_last_resort_and_gives_values_in_todays_shares(monk
     monkeypatch.setattr(cache, "_local", {})
     calls.clear()
     assert history.get_histories({"NVDA"}, (store.get, store.__setitem__))["NVDA"] == h and calls == []
+
+
+def test_daily_closes_are_cached_and_survive_yahoo_failing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(history.yf, "Ticker", FakeTicker)
+    monkeypatch.setattr(cache, "_local", {})
+    monkeypatch.setattr(cache, "_redis", lambda: None)
+    first = history.get_closes({"KO"})
+    assert first == {"KO": [(date(YEAR - 1, 12, 30), 10.3), (date(YEAR, 1, 2), 11), (date(YEAR, 1, 5), 12)]}
+    key = "closes:v1:KO"
+    cache.save(key, cache.load([key])[key].value, -1)  # now stale
+    monkeypatch.setattr(FakeTicker, "broken", True)
+    assert history.get_closes({"KO", "NOPE"}) == {**first, "NOPE": None}

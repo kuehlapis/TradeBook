@@ -1,14 +1,15 @@
-import type { Dividend, Position } from "./api";
+import type { Shown } from "./convert";
 import { Dialog } from "./Dialog";
 import { day, money, num } from "./format";
+import { Logo } from "./Logo";
 
 // Which stocks a dividend total came from, the biggest first, with every payment behind it.
-export function DividendSources({ ccy, positions, dividends, onClose }: { ccy: string; positions: Position[]; dividends: Dividend[]; onClose: () => void }) {
+export function DividendSources({ ccy, positions, dividends, onClose }: { ccy: string; positions: Shown["positions"]; dividends: Shown["dividends"]; onClose: () => void }) {
   const paid = positions.filter((p) => Number(p.dividends) !== 0).sort((a, b) => Number(b.dividends) - Number(a.dividends));
   const total = paid.reduce((sum, p) => sum + Number(p.dividends), 0);
   return (
     <Dialog title="Where your dividends come from" onClose={onClose}>
-      <p>{money(total, ccy)} in total, before any tax. Each payment is the shares you held times the amount per share.</p>
+      <p>{money(total, ccy)} in total, before any tax. Each payment is the shares you held times the amount per share{paid.some((p) => p.traded !== ccy) && `, converted to ${ccy} at the latest rate`}.</p>
       <div className="scroll" tabIndex={0} role="region" aria-label="Dividends by stock">
         <table>
           <thead>
@@ -21,14 +22,14 @@ export function DividendSources({ ccy, positions, dividends, onClose }: { ccy: s
             return (
               <tbody key={`${p.account}/${p.symbol}`}>
                 <tr>
-                  <th scope="rowgroup" colSpan={3}><a href={`#/stock/${encodeURIComponent(p.symbol)}`}>{p.symbol}</a> <span className="muted">{p.account}{!adds && ", recorded by hand"}</span></th>
+                  <th scope="rowgroup" colSpan={3}><span className="named"><Logo symbol={p.symbol} name={p.symbol} /><a href={`#/stock/${encodeURIComponent(p.symbol)}`}>{p.symbol}</a> <span className="muted">{p.account}{!adds && ", recorded by hand"}</span></span></th>
                   <td className="r strong">{money(p.dividends)}</td>
                 </tr>
                 {adds && payments.map((d) => (
                   <tr key={d.ex_date}>
                     <td>{day(d.ex_date)}</td>
                     <td className="r">{num(d.shares)}</td>
-                    <td className="r">{d.per_share === null ? "—" : num(d.per_share)}</td>
+                    <td className="r">{d.per_share === null ? "—" : `${d.traded} ${num(d.per_share)}`}</td>
                     <td className="r">{money(d.amount)}</td>
                   </tr>
                 ))}

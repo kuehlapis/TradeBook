@@ -8,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from urllib.parse import urlencode
@@ -17,13 +17,16 @@ from urllib.request import urlopen
 import yfinance as yf
 
 from portfolio_tracker import cache
-from portfolio_tracker.portfolio.performance import History
+from portfolio_tracker.portfolio.performance import Closes, History
 
 logger = logging.getLogger(__name__)
 
 # shortcut: for up to this long after a market opens, the day's figures still compare with the close before last.
 TTL_SECONDS = 5 * 60
 RETRY_SECONDS = 60
+CLOSES_SECONDS = 60 * 60  # the page adds the latest price itself
+# shortcut: a portfolio's chart starts at most this long ago; keep more if someone logs older trades.
+CLOSES_DAYS = 3653
 
 # The database's copy: (load, save). Used when Yahoo fails and the cache is empty, as after a restart.
 Saved = tuple[Callable[[str], dict[str, Any] | None], Callable[[str, dict[str, Any]], None]]
@@ -164,3 +167,36 @@ def get_histories(symbols: set[str], saved: Saved | None = None) -> dict[str, Hi
         with ThreadPoolExecutor(max_workers=8) as pool:
             found.update(zip(stale, pool.map(lambda s: _get(s, saved), stale), strict=True))
     return found
+
+
+def _fetch_closes(symbol: str) -> list[tuple[str, float]] | None:
+    try:
+        # "max", then cut: Yahoo refuses "10y" for a stock listed more recently than that.
+        closes = yf.Ticker(symbol).history(period="max", interval="1d", auto_adjust=False)["Close"].dropna()
+        since = date.today() - timedelta(days=CLOSES_DAYS)
+        return [(at.date().isoformat(), round(float(close), 4)) for at, close in closes.items() if at.date() >= since] or None
+    except Exception as e:  # unknown symbol or Yahoo hiccup
+        logger.warning("Yahoo daily prices failed for %s: %r", symbol, e)
+        return None
+
+
+def _get_closes(symbol: str) -> Any:
+    key = f"closes:v1:{symbol}"
+    with _locks[key]:
+        entry = cache.load([key]).get(key)
+        if entry and entry.fresh:
+            return entry.value
+        fetched = _fetch_closes(symbol)
+        value = fetched or (entry.value if entry else None)
+        cache.save(key, value, CLOSES_SECONDS if fetched else RETRY_SECONDS)
+        return value
+
+
+def get_closes(symbols: set[str]) -> dict[str, Closes | None]:
+    """Each stock's daily closing prices, not lowered for dividends as the candles are. None if there are none."""
+    cached = cache.load([f"closes:v1:{s}" for s in symbols])
+    found = {s: e.value for s in symbols if (e := cached.get(f"closes:v1:{s}")) is not None and e.fresh}
+    if stale := symbols - found.keys():
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            found.update(zip(stale, pool.map(_get_closes, stale), strict=True))
+    return {s: [(date.fromisoformat(d), c) for d, c in rows] if rows else None for s, rows in found.items()}

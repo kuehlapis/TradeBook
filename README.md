@@ -22,7 +22,7 @@ Live site: https://portfolio-tracker-oy4c.onrender.com
 
 ## What it does
 
-- **Portfolio:** your holdings for each broker, with live prices, profit for the day and overall, and fees. USD and SGD are never added together.
+- **Portfolio:** your holdings for each broker, with live prices, profit for the day and overall, and fees. Everything is added up in USD or SGD, at the latest exchange rate.
 - **Trades in three ways:** type them in, add a holding at its average cost, or upload screenshots or PDFs from your broker. Google's Gemini reads them, and you check every line before it's saved. Duplicate trades are spotted.
 - **History you can trust:** trades are never overwritten. A correction or deletion is saved as a new record, so the past can always be replayed.
 - **Dividends:** received and expected, with an estimate of the next one.
@@ -32,6 +32,8 @@ Live site: https://portfolio-tracker-oy4c.onrender.com
 - **News and discussion:** headlines about your stocks, Bluesky posts, and links to Stocktwits and Reddit.
 - **Journal:** save a picture of a chart with a note, linked to one of your trades.
 - **Telegram bot:** `/portfolio`, `/price`, `/dividends` and `/news`, with buttons to pick, search for or add a company, from your phone. It can't change your trades. Send `/upload`, then a screenshot or PDF of your trades, and it answers with a link to check and save them on the website (needs the Azure Function).
+- **Performance chart:** profit or value of the whole portfolio over time, in USD or SGD.
+- **Market notices:** stock market holidays, and important US economic news from ForexFactory.
 - **Company logos** from Logo.dev.
 
 ## How it's built

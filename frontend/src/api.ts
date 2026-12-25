@@ -14,7 +14,11 @@ export type TradeRow = {
   id: string; ts: string; account: string; symbol: string; side: "BUY" | "SELL";
   quantity: string; price: string; fee: string; currency: string; notes: string;
 };
-export type Portfolio = { positions: Position[]; dividends: Dividend[]; trades: TradeRow[] };
+// as_of: set when the latest rate couldn't be loaded, so this is an older one.
+export type Rate = { usd_sgd: string; as_of: string | null };
+export type Portfolio = { positions: Position[]; dividends: Dividend[]; trades: TradeRow[]; rate: Rate | null };
+// One number per day for each currency. Only drawn, so plain numbers.
+export type Performance = { days: string[]; lines: Record<string, { value: number[]; profit: number[] }>; latest: string | null; missing: string[] };
 export type Entry = { id: number; created_at: string; symbol: string; trade_id: string | null; note: string };
 // What the screenshot reader found. null = it could not tell.
 export type ReadTrade = Record<"symbol" | "quantity" | "price" | "amount" | "fee" | "currency" | "date" | "time" | "zone" | "at", string | null> & { side: "BUY" | "SELL" | null };
@@ -30,6 +34,9 @@ export type NewsFeed = { tracked: { symbol: string; name: string }[]; news: Stor
 // `at` is the exchange's own date and time; `days` counts from today, below zero for the past.
 export type Report = { at: string; days: number; expected: number | null; actual: number; surprise: number | null };
 export type NextReport = { at: string; days: number; expected: number | null; estimated: boolean };
+// date and reopens are days at the exchange. early: when it shuts, if it does open that day.
+export type Closure = { market: string; date: string; today: boolean; name: string; early: string | null; reopens: string | null };
+export type MarketEvents = { closures: Closure[]; news: { title: string; at: string; forecast: string; previous: string }[] };
 export type Earnings = { next: NextReport | null; past: Report[]; quarters: { ended: string; revenue: number | null; profit: number | null }[]; currency: string | null; failed: boolean };
 export type EarningsRow = { symbol: string; name: string; held: boolean; next: NextReport | null; last: Report | null; failed: boolean };
 export type Discussion = { posts: { author: string; handle: string; text: string; at: string; likes: number; replies: number; url: string }[]; failed: boolean };

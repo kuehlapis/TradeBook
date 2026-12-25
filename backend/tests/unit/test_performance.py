@@ -1,8 +1,9 @@
+import dataclasses
 from datetime import UTC, date, datetime
 from decimal import Decimal as D
 
 from portfolio_tracker.portfolio.models import Side, Trade
-from portfolio_tracker.portfolio.performance import History, Holding, measure, net
+from portfolio_tracker.portfolio.performance import History, Holding, measure, net, timeline
 
 
 def trade(when: str, side: Side, qty: str, price: str, account: str = "main", fee: str = "0") -> Trade:
@@ -102,3 +103,24 @@ def test_the_next_dividend_is_guessed_from_the_same_time_last_year() -> None:
     for one_off in (((date(2026, 5, 4), D(3)),), ((date(2023, 2, 1), D(1)), (date(2024, 2, 1), D(1)))):  # or long stopped
         [h] = measure(buy, {"X": history(dividends=one_off)})
         assert h.payments == []
+
+
+def test_timeline_follows_buys_sells_splits_dividends_and_closed_exchanges() -> None:
+    d = [date(2026, 3, n) for n in (2, 3, 4, 5)]
+    buy = trade("2026-03-02T15:00", Side.BUY, "10", "100", fee="1")  # before a 2-for-1 split: 20 of today's shares at 50
+    sell = trade("2026-03-04T15:00", Side.SELL, "10", "60")
+    other = dataclasses.replace(trade("2026-03-03T15:00", Side.BUY, "1", "5"), id="y", symbol="Y", currency="SGD")
+    unknown = dataclasses.replace(buy, id="z", symbol="Z")
+    x = history(splits=((d[1], D(2)),), dividends=((d[2], D("0.5")),))
+    days, lines, missing = timeline(
+        [sell, buy, other, unknown],
+        {"X": x, "Y": history(), "Z": None},
+        {
+            "X": [(date(2026, 2, 27), 49.0), (d[0], 51.0), (d[1], 55.0), (d[3], 58.0)],
+            "Y": [(d[1], 6.0), (d[2], 7.0), (d[3], 7.0)],
+        },
+    )
+    assert (days, missing) == (d, ["Z"])
+    assert lines["USD"].value == [1020, 1100, 1100, 580]  # no close on the 4th: as on the 3rd
+    assert lines["USD"].profit == [19, 99, 99, 100 + 80 + 10 - 1]  # sold 10 at +10, 10 left at +8, 0.50 on 20 shares
+    assert (lines["SGD"].value, lines["SGD"].profit) == ([0, 6, 7, 7], [0, 1, 2, 2])
