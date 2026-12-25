@@ -39,7 +39,6 @@ export function PerformanceChart({ past, broker, trades, positions, ccy, rate }:
   const from = Math.max(0, before - 1);
   const base = before ? all[from].profit : 0; // nothing before the first trade
   const points = all.slice(from).map((p) => ({ date: p.date, value: show === "profit" ? p.profit - base : p.value }));
-  const change = points.length ? points[points.length - 1].value - (show === "value" ? points[0].value : 0) : 0;
 
   const name = range === "1D" ? atTime : day;
 
@@ -61,7 +60,7 @@ export function PerformanceChart({ past, broker, trades, positions, ccy, rate }:
         ) : (
           <LineChart
             points={points}
-            tone={show === "profit" ? tone(change) : ""}
+            tone={show === "profit" ? "sign" : ""}
             label={`Portfolio ${show} in ${ccy} from ${name(points[0].date)} to ${name(points[points.length - 1].date)}, ending at ${money(points[points.length - 1].value)}.`}
             readout={(at) => {
               const { date, value } = points[at];
