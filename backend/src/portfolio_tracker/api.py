@@ -146,7 +146,7 @@ def create_app(
     get_prices: Callable[[set[str]], dict[str, Decimal | None]] = prices.get_prices,
     get_market: Callable[[], dict[str, Any]] = market.get_market,
     get_histories: Callable[[set[str]], dict[str, History | None]] | None = None,  # default: Yahoo, backed by the database
-    get_closes: Callable[[set[str]], dict[str, Closes | None]] = history.get_closes,
+    get_closes: Callable[..., dict[str, Closes | None]] = history.get_closes,
     read_picture: Callable[[bytes, str], dict[str, Any]] = screenshots.read_screenshot,
 ) -> FastAPI:
     database_url = database_url or os.environ.get("PT_DATABASE_URL")
@@ -608,7 +608,7 @@ def create_app(
     def performance_on(day: date, user_id: User, account: str | None = None) -> list[dict[str, Any]]:
         """How each stock did on one day."""
         events, symbols = events_at(user_id, account)
-        return [dataclasses.asdict(m) for m in on_day(events, get_histories(symbols), get_closes(symbols), day)]
+        return [dataclasses.asdict(m) for m in on_day(events, get_histories(symbols), get_closes(symbols, day), day)]
 
     @app.get("/api/performance")
     def performance(user_id: User, account: str | None = None, today: bool = False) -> dict[str, Any]:

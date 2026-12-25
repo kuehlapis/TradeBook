@@ -1,5 +1,5 @@
-import { useState } from "react";
-import type { Loaded, Performance, Position, Rate } from "./api";
+import { useMemo, useState } from "react";
+import type { Loaded, Move, Performance, Position, Rate } from "./api";
 import { DayCompanies } from "./DayCompanies";
 import { fmt, signed, tone } from "./format";
 import { byDay } from "./past";
@@ -16,6 +16,8 @@ export function ProfitCalendar({ past, broker, trades, positions, ccy, rate }: {
   const [pickedMonth, setMonth] = useState(""); // "": the latest
   const [pickedDay, setDay] = useState("");
   const { data, error, reload } = past;
+  // Days already opened, so going back to one is instant. Forgotten when a trade is added or the past loads again.
+  const opened = useMemo(() => new Map<string, Promise<Move[]>>(), [data, trades]);
   if (!data) return (
     <section>
       <div className="section-head"><h2>Daily profit</h2></div>
@@ -70,7 +72,7 @@ export function ProfitCalendar({ past, broker, trades, positions, ccy, rate }: {
         <h3>{show(picked.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</h3>
         <strong className={tone(picked.profit)}>{ccy} {signed(picked.profit)}</strong>
       </div>
-      <DayCompanies key={picked.date} date={picked.date} latest={picked.date === latest} broker={broker} trades={trades} positions={positions} ccy={ccy} rate={rate} />
+      <DayCompanies key={picked.date} opened={opened} date={picked.date} latest={picked.date === latest} broker={broker} trades={trades} positions={positions} ccy={ccy} rate={rate} />
     </section>
   );
 }

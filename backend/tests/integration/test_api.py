@@ -51,7 +51,7 @@ def app(pg_url: str) -> Any:
         get_prices=lambda syms: {s: PRICES.get(s) for s in syms},
         get_market=lambda: {"indices": [], "news": []},
         get_histories=lambda syms: {s: HISTORIES.get(s) for s in syms},
-        get_closes=lambda syms: {
+        get_closes=lambda syms, day=None: {
             s: [(date(2026, 12, 17), 68.0), (date(2026, 12, 18), 69.0)] if s == "KO" else None for s in syms
         },
     )

@@ -145,3 +145,8 @@ def test_daily_closes_are_cached_and_survive_yahoo_failing(monkeypatch: pytest.M
     cache.save(key, cache.load([key])[key].value, -1)  # now stale
     monkeypatch.setattr(FakeTicker, "broken", True)
     assert history.get_closes({"KO", "NOPE"}) == {**first, "NOPE": None}
+    rows = first["KO"] or []
+    assert len(rows) >= 2
+    for day, _ in rows:
+        assert history.get_closes({"KO", "NOPE"}, day) == {"KO": [r for r in rows if r[0] <= day][-2:], "NOPE": None}
+    assert history.get_closes({"KO"}, date(1990, 1, 1)) == {"KO": None}

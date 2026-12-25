@@ -16,8 +16,16 @@ function live(positions: Position[], date: string): Company[] {
 }
 
 // How each company did on one day, the best first. `positions` are already in `ccy`, and give the latest day its live prices.
-export function DayCompanies({ date, latest, broker, trades, positions, ccy, rate }: { date: string; latest: boolean; broker: string | null; trades: number; positions: Position[]; ccy: string; rate: Rate | null }) {
-  const { data, error, reload } = useLoad(latest ? null : `day ${trades}`, () => api<Move[]>(`/performance/${date}${broker === null ? "" : `?account=${encodeURIComponent(broker)}`}`));
+export function DayCompanies({ opened, date, latest, broker, trades, positions, ccy, rate }: { opened: Map<string, Promise<Move[]>>; date: string; latest: boolean; broker: string | null; trades: number; positions: Position[]; ccy: string; rate: Rate | null }) {
+  const { data, error, reload } = useLoad(latest ? null : `day ${trades}`, () => {
+    let moves = opened.get(date);
+    if (!moves) {
+      moves = api<Move[]>(`/performance/${date}${broker === null ? "" : `?account=${encodeURIComponent(broker)}`}`);
+      opened.set(date, moves);
+      moves.catch(() => opened.delete(date)); // so that trying again asks again
+    }
+    return moves;
+  });
   const companies = latest ? live(positions, date) : data?.map((m) => {
     const by = factor(m.currency, ccy, rate);
     return { symbol: m.symbol, value: m.value * by, profit: m.profit * by, base: m.base * by };

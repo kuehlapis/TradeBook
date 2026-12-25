@@ -156,7 +156,8 @@ def on_day(events: list[Event], histories: dict[str, History | None], closes: di
         if history is None or not prices:
             continue
         own = _with_dividends(own, history)[0]
-        marks = [(d, history.midnight(d + timedelta(days=1)), close) for d, close in prices if d <= day]
+        last_two = [(d, close) for d, close in prices if d <= day][-2:]  # all that the day's step needs
+        marks = [(d, history.midnight(d + timedelta(days=1)), close) for d, close in last_two]
         currency, points = _follow(own, marks)
         if day not in points:  # its exchange was closed, or it wasn't bought yet
             continue
@@ -270,7 +271,8 @@ def _in_todays_shares(t: Trade, history: History) -> Trade:
 def _payments(trades: list[Trade], history: History) -> list[Payment]:
     out = []
     for ex_date, per_share in history.dividends:
-        shares = sum((t.signed_quantity for t in trades if t.ts < history.midnight(ex_date)), ZERO)
+        start = history.midnight(ex_date)
+        shares = sum((t.signed_quantity for t in trades if t.ts < start), ZERO)
         if shares > 0:
             out.append(Payment(ex_date, history.pay_date if ex_date == history.ex_date else None, per_share, shares, False))
     shares = sum((t.signed_quantity for t in trades), ZERO)

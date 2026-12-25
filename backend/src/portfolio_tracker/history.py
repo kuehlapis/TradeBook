@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import threading
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -192,11 +193,18 @@ def _get_closes(symbol: str) -> Any:
         return value
 
 
-def get_closes(symbols: set[str]) -> dict[str, Closes | None]:
-    """Each stock's daily closing prices, not lowered for dividends as the candles are. None if there are none."""
+def get_closes(symbols: set[str], day: date | None = None) -> dict[str, Closes | None]:
+    """Each stock's daily closing prices, not lowered for dividends as the candles are. None if there are none.
+
+    day: only the last two up to that day. Turning ten years of text into dates is slow on a small server.
+    """
     cached = cache.load([f"closes:v1:{s}" for s in symbols])
     found = {s: e.value for s in symbols if (e := cached.get(f"closes:v1:{s}")) is not None and e.fresh}
     if stale := symbols - found.keys():
         with ThreadPoolExecutor(max_workers=8) as pool:
             found.update(zip(stale, pool.map(_get_closes, stale), strict=True))
+    if day:
+        for s, rows in found.items():
+            end = bisect_right(rows or [], day.isoformat(), key=lambda row: str(row[0]))
+            found[s] = rows and rows[max(0, end - 2) : end]
     return {s: [(date.fromisoformat(d), c) for d, c in rows] if rows else None for s, rows in found.items()}
