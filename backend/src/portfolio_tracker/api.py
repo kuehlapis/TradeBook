@@ -587,12 +587,12 @@ def create_app(
         with engine.connect() as conn:
             events = db.load(conn, user_id)
         held = measure(events, get_histories({e.symbol for e in events}))
-        marks = get_prices(open_symbols(held) | {USD_SGD})
+        rows, rate = priced(held)
         return {
-            "positions": position_rows(held, marks),
+            "positions": rows,
             "dividends": dividend_rows(held),
             "trades": trade_rows(events),
-            "rate": usd_sgd(marks.get(USD_SGD)),
+            "rate": rate,
         }
 
     @app.get("/api/performance")
@@ -618,6 +618,11 @@ def create_app(
     def positions(user_id: User) -> list[dict[str, Any]]:
         held = holdings(user_id)
         return position_rows(held, get_prices(open_symbols(held)))
+
+    def priced(held: list[Holding]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        """Every position, and the exchange rate to add them up with."""
+        marks = get_prices(open_symbols(held) | {USD_SGD})
+        return position_rows(held, marks), usd_sgd(marks.get(USD_SGD))
 
     def open_symbols(held: list[Holding]) -> set[str]:
         return {h.position.symbol for h in held if h.position.quantity != 0}
@@ -909,7 +914,9 @@ def create_app(
             if command == "/upload":
                 return telegram.UPLOAD
             if command == "/portfolio":
-                return telegram.portfolio(positions(user_id))
+                return telegram.portfolio(*priced(holdings(user_id)), "SGD" if rest.upper() == "SGD" else "USD")
+            if command == "/events":
+                return telegram.events(**market_events(user_id))
             if command == "/dividends":
                 return telegram.dividends(dividends(user_id))
             if command == "/news" and rest:

@@ -28,7 +28,7 @@ export function Logo({ symbol, name }: { symbol: string; name: string }) {
   );
 }
 
-// Logo.dev's free plan asks for this link.
+// Logo.dev's free plan asks for this link on a page anyone can open.
 export function LogoCredit() {
-  return useLogoKey() && <p className="muted credit"><a href="https://logo.dev" target="_blank" rel="noopener">Logos provided by Logo.dev</a></p>;
+  return useLogoKey() && <footer className="wrap muted credit"><a href="https://logo.dev" target="_blank" rel="noopener">Logos provided by Logo.dev</a></footer>;
 }

@@ -699,6 +699,9 @@ def test_telegram_connects_once_and_shows_only_that_users_portfolio(pg_url: str,
     assert "expired" in say(f"/start {code}", chat + 1)  # the link works once
     shown = say("/portfolio@tradebook_bot")
     assert "KO" in shown and "USD 700.00" in shown and "AAPL" not in shown
+    assert "SGD 49,000.00" in say("/portfolio sgd")  # this fake gives the exchange rate as 70 too
+    monkeypatch.setattr(api.market_calendar, "get_news", lambda now: [])
+    assert "Stock markets" in say("/events")
     assert say("/portfolio", kind="group") is None
     assert "/dividends" in say("hello")
 

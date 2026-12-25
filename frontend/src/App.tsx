@@ -99,6 +99,7 @@ export default function App() {
             }
           />
         )}
+        <LogoCredit />
       </>
     );
   }
@@ -305,7 +306,6 @@ function Profile({ user, hash, onUser, onSignOut }: { user: User; hash: string; 
               {changed ? <p role="status">Password changed.</p> : <ChangePassword onChanged={(u) => { onUser(u); setChanged(true); }} />}
             </section>
           ) : <Telegram />}
-          <LogoCredit />
         </>
       ) : (
         <section className="stack">

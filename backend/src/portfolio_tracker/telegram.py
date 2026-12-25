@@ -6,11 +6,13 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+from portfolio_tracker.market_calendar import ZONES
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +21,7 @@ COMMANDS = {
     "upload": "Log trades from a screenshot or PDF",
     "price": "The latest price, such as /price AAPL",
     "dividends": "Your next and latest dividends",
+    "events": "Market holidays and important US economic news",
     "news": "Headlines about your companies. Press Filter to choose which",
     "disconnect": "Stop this chat from seeing your portfolio",
 }
@@ -185,7 +188,7 @@ class Bot:
         answer = self.reply(chat_id, text, None)
         if command == "/filter" and not isinstance(answer, str):  # opens under the news, which stays
             return {"method": "editMessageReplyMarkup", **edit, "reply_markup": answer[1]}
-        if command == "/save" and not isinstance(answer, str):
+        if command in ("/save", "/portfolio") and not isinstance(answer, str):
             return {"method": "editMessageText", **edit, **message(chat_id, answer)}
         return {"method": "sendMessage", **message(chat_id, answer)}
 
@@ -256,25 +259,82 @@ def _short(lines: list[str]) -> str:
     return "\n".join(lines if len(lines) <= MAX_LINES else [*lines[:MAX_LINES], "The rest is on the website."])
 
 
-def portfolio(rows: list[dict[str, Any]]) -> str:
-    """The same totals as the website: each currency by itself, with closed positions counted in the overall profit."""
+def portfolio(rows: list[dict[str, Any]], rate: dict[str, Any] | None, currency: str = "USD") -> Answer:
+    """The same totals as the website: everything in one currency, with closed positions counted in the overall profit."""
     if not rows:
         return "You have no trades yet. Add them on the website."
+    traded = {r["currency"] for r in rows}
+    if not rate and len(traded) == 1:
+        currency = rows[0]["currency"]
+    lines = []
+    if rate or len(traded) == 1:
+        sgd = Decimal(rate["usd_sgd"]) if rate else Decimal(1)
 
-    def total(own: list[dict[str, Any]], key: str) -> Decimal:
-        return sum((r[key] for r in own if r[key] is not None), Decimal(0))
+        def convert(r: dict[str, Any], key: str) -> Decimal | None:
+            value: Decimal | None = r[key]
+            if value is None or r["currency"] == currency:
+                return value
+            return value * sgd if currency == "SGD" else value / sgd
 
-    lines: list[str] = []
-    for currency in sorted({r["currency"] for r in rows}):
-        own = [r for r in rows if r["currency"] == currency]
-        lines += [f"{currency} {_money(total(own, 'market_value'))}"]
-        lines += [f"Latest day {_signed(total(own, 'day'))}, overall {_signed(total(own, 'net_pnl'))}"]
-        for r in own:
-            if r["quantity"] != 0:
-                price = "no price right now" if r["price"] is None else f"{_money(r['price'])}, overall {_signed(r['net_pnl'])}"
-                lines.append(f"- {r['symbol']} ({r['account']}): {r['quantity'].normalize():f} at {price}")
-        lines.append("")
-    return _short(lines[:-1])
+        def total(key: str) -> Decimal:
+            return sum((v for r in rows if (v := convert(r, key)) is not None), Decimal(0))
+
+        lines += [f"{currency} {_money(total('market_value'))}"]
+        lines += [f"Latest day {_signed(total('day'))}, overall {_signed(total('net_pnl'))}"]
+        if rate:
+            lines.append(f"1 USD = {sgd:.4f} SGD{' on ' + rate['as_of'] if rate['as_of'] else ''}")
+    else:
+
+        def convert(r: dict[str, Any], key: str) -> Decimal | None:
+            value: Decimal | None = r[key]
+            return value
+
+        lines.append("No total right now: the USD to SGD exchange rate couldn't be loaded.")
+    lines.append("")
+    for r in rows:
+        if r["quantity"] != 0:
+            known = f"{r['currency']} {_money(r['price'])}, overall {_signed(convert(r, 'net_pnl'))}"
+            price = "no price right now" if r["price"] is None else known
+            lines.append(f"- {r['symbol']} ({r['account']}): {r['quantity'].normalize():f} at {price}")
+    text = _short(lines).rstrip()
+    other = "USD" if currency == "SGD" else "SGD"
+    return (text, buttons([(f"Show in {other}", f"/portfolio {other}")])) if rate else text
+
+
+def events(closures: list[dict[str, Any]], news: list[dict[str, str]]) -> str:
+    """Telegram doesn't say where someone is, so times are given for both markets."""
+
+    def at(moment: str) -> str:
+        times = [
+            (datetime.fromisoformat(moment).astimezone(ZONES[m]), city)
+            for m, city in (("Singapore", "Singapore"), ("US", "New York"))
+        ]
+        return " / ".join(f"{t:%a} {t.day} {t:%b %H:%M} {city}" for t, city in times)
+
+    def closure(c: dict[str, Any]) -> str:
+        when = f"{'today, ' if c['today'] else ''}{_day(c['date'])}"
+        if c["early"]:
+            return f"- {c['market']} closes early {when}, for {c['name']}: {at(c['early'])}"
+        return f"- {c['market']} closed {when}, for {c['name']}. Opens again {_day(c['reopens'])}"
+
+    def release(n: dict[str, str]) -> str:
+        figures = [f"{name} {n[name]}" for name in ("forecast", "previous") if n[name]]
+        return f"- {n['title']}: {at(n['at'])}{' (' + ', '.join(figures) + ')' if figures else ''}"
+
+    return _short(
+        [
+            "Stock markets, next 3 days:",
+            *([closure(c) for c in closures] or ["No holidays."]),
+            "",
+            "Important US news, next 24 hours, from ForexFactory:",
+            *([release(n) for n in news] or ["None found."]),
+        ]
+    )
+
+
+def _day(iso: str) -> str:
+    d = date.fromisoformat(iso)
+    return f"{d:%a} {d.day} {d:%b}"
 
 
 def dividends(rows: list[dict[str, Any]]) -> str:

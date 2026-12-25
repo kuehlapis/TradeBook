@@ -81,7 +81,7 @@ section { margin-top: var(--space-xl); }
 .market-notices:empty { display: none; }
 .market-notices li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); padding: var(--space-xs) var(--space-md); border: 1px solid var(--color-nervous); border-radius: var(--radius-inner); background: var(--color-paper-2); color: var(--color-ink); }
 .market-notices p { margin: 0; }
-.credit { margin-top: var(--space-xl); font-size: 0.75rem; }
+.credit { padding-block: 0 var(--space-lg); font-size: 0.75rem; }
 .credit a { color: inherit; }
 .performance .card { min-height: 396px; } /* its height once loaded, so nothing below it moves */
 .performance .card > .ranges { flex-wrap: wrap; margin-top: var(--space-sm); }

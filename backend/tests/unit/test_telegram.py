@@ -16,18 +16,59 @@ def row(symbol: str, quantity: str, value: str | None, currency: str = "USD") ->
     return {"symbol": symbol, "account": "Tiger", "currency": currency, "quantity": D(quantity), **figures}
 
 
-def test_portfolio_keeps_currencies_apart_and_says_when_a_price_is_missing() -> None:
+RATE = {"usd_sgd": D("1.25"), "as_of": None}
+
+
+def test_portfolio_adds_everything_up_in_the_chosen_currency() -> None:
     rows = [row("AAPL", "10.00", "1000"), row("KO", "1", None), row("OLD", "0", "0"), row("D05.SI", "2", "80", "SGD")]
-    assert telegram.portfolio(rows).split("\n") == [
-        "SGD 80.00",
-        "Latest day +1.00, overall -5.00",
-        "- D05.SI (Tiger): 2 at 2.50, overall -5.00",
+    text, keys = telegram.portfolio(rows, RATE)
+    assert text.split("\n") == [
+        "USD 1,064.00",
+        "Latest day +1.80, overall -9.00",
+        "1 USD = 1.2500 SGD",
         "",
-        "USD 1,000.00",
-        "Latest day +1.00, overall -5.00",
-        "- AAPL (Tiger): 10 at 2.50, overall -5.00",
+        "- AAPL (Tiger): 10 at USD 2.50, overall -5.00",
         "- KO (Tiger): 1 at no price right now",
+        "- D05.SI (Tiger): 2 at SGD 2.50, overall -4.00",
     ]
+    assert keys == telegram.buttons([("Show in SGD", "/portfolio SGD")])
+    text, keys = telegram.portfolio(rows, {"usd_sgd": "1.25", "as_of": "2026-12-24"}, "SGD")  # the saved rate is text
+    assert text.startswith("SGD 1,330.00\n") and "SGD on 2026-12-24" in text
+    assert keys == telegram.buttons([("Show in USD", "/portfolio USD")])
+
+
+def test_portfolio_without_a_rate_only_adds_up_one_currency() -> None:
+    sgd = row("D05.SI", "2", "80", "SGD")
+    alone = telegram.portfolio([sgd], None)
+    assert isinstance(alone, str) and alone.startswith("SGD 80.00\n")
+    both = telegram.portfolio([row("AAPL", "1", "9"), sgd], None)
+    assert isinstance(both, str) and both.startswith("No total right now") and "D05.SI" in both
+
+
+def test_switching_currency_changes_the_same_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(telegram, "call", lambda *a, **k: None)
+    bot = telegram.Bot("t", lambda chat, text, file: telegram.portfolio([row("KO", "1", "1")], RATE, text.split()[1]))
+    press = {"id": "9", "data": "/portfolio SGD", "message": {"message_id": 5, "chat": {"id": 1, "type": "private"}}}
+    sent = bot.answer({"callback_query": press})
+    assert sent and (sent["method"], sent["message_id"], sent["text"][:8]) == ("editMessageText", 5, "SGD 1.25")
+
+
+def test_events_give_both_times_and_say_when_there_are_none() -> None:
+    closed = {
+        "market": "US",
+        "date": "2026-12-25",
+        "today": True,
+        "name": "Christmas Day",
+        "early": None,
+        "reopens": "2026-12-28",
+    }
+    early = {**closed, "date": "2027-11-26", "today": False, "early": "2027-11-26T18:00:00+00:00", "reopens": None}
+    release = {"title": "Core PCE", "at": "2026-12-23T13:30:00+00:00", "forecast": "0.2%", "previous": ""}
+    text = telegram.events([closed, early], [release])
+    assert "- US closed today, Fri 25 Dec, for Christmas Day. Opens again Mon 28 Dec" in text
+    assert "closes early Fri 26 Nov, for Christmas Day: Sat 27 Nov 02:00 Singapore / Fri 26 Nov 13:00 New York" in text
+    assert "- Core PCE: Wed 23 Dec 21:30 Singapore / Wed 23 Dec 08:30 New York (forecast 0.2%)" in text
+    assert "No holidays." in telegram.events([], []) and "None found." in telegram.events([], [])
 
 
 def test_dividends_mark_guesses() -> None:
@@ -42,7 +83,7 @@ def test_dividends_mark_guesses() -> None:
 
 
 def test_long_answers_fit_in_one_message() -> None:
-    assert len(telegram.message(1, telegram.portfolio([row("A" * 20, "1", "1")] * 500))["text"]) <= 4096
+    assert len(telegram.message(1, telegram.portfolio([row("A" * 20, "1", "1")] * 500, RATE))["text"]) <= 4096
 
 
 def test_groups_are_ignored() -> None:
