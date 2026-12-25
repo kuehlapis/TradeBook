@@ -245,11 +245,10 @@ def delete_journal(conn: Connection, user_id: int, entry_id: int) -> None:
 
 
 # Every event read and write takes user_id: that is the only thing keeping users' data apart.
-def append(conn: Connection, user_id: int, event: Event) -> None:
-    kind = next(k for k, c in KINDS.items() if isinstance(event, c))
-    conn.execute(
-        insert(trade_events).values(event_id=event.id, kind=kind, ts=event.ts, payload=_to_payload(event), user_id=user_id)
-    )
+def append(conn: Connection, user_id: int, *events: Event) -> None:
+    kinds = {c: k for k, c in KINDS.items()}
+    rows = [{"event_id": e.id, "kind": kinds[type(e)], "ts": e.ts, "payload": _to_payload(e), "user_id": user_id} for e in events]
+    conn.execute(insert(trade_events), rows)
 
 
 def correct(conn: Connection, user_id: int, trade: Trade) -> None:

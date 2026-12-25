@@ -3,14 +3,14 @@ import type { Match } from "./duplicates";
 import { money, num } from "./format";
 import { CURRENCIES, wrongSum, type Row } from "./screenshotRows";
 
-// One trade or holding from the screenshot. before: the same holding, already saved. copy: a trade that looks like this one. others: the same shares elsewhere in the lists.
-export function ScreenshotLine({ row: r, before, copy, others, onEdit }: { row: Row; before?: Position; copy?: Match; others: Row[]; onEdit: (change: Partial<Row>) => void }) {
+// One trade or holding from the screenshot, as a form. before: the same holding, already saved. copy: a trade that looks like this one. others: the same shares elsewhere in the lists.
+export function ScreenshotLine({ row: r, before, copy, others, onEdit, onDone }: { row: Row; before?: Position; copy?: Match; others: Row[]; onEdit: (change: Partial<Row>) => void; onDone?: () => void }) {
   const trade = r.kind === "trade";
   const skipped = Boolean(copy?.sure) && !r.again;
   const on = r.include && !before && !skipped;
   const blocked = !on && others.some((x) => x.include);
   const sum = wrongSum(r);
-  const field = (k: "symbol" | "quantity" | "price" | "fee" | "when") => ({ value: r[k], required: on, onChange: (e: React.ChangeEvent<HTMLInputElement>) => onEdit({ [k]: e.target.value, ...(k === "when" && { timed: true }) }) });
+  const field = (k: "symbol" | "quantity" | "price" | "fee" | "when") => ({ value: r[k], required: on, onChange: (e: React.ChangeEvent<HTMLInputElement>) => onEdit({ [k]: e.target.value, ...(k === "when" && { timed: true, shown: "" }) }) });
   return (
     <li>
       <label className="pick"><input type="checkbox" checked={on} disabled={Boolean(before) || blocked || skipped} onChange={(e) => onEdit({ include: e.target.checked })} />{trade ? "I’ve checked this trade" : "I’ve checked this holding"}{before && <span className="muted">You already have {num(before.quantity)} at {before.account}. Log a trade to change it.</span>}</label>
@@ -24,6 +24,7 @@ export function ScreenshotLine({ row: r, before, copy, others, onEdit }: { row: 
       {trade && <label>Fee<input type="number" step="any" min="0" {...field("fee")} /></label>}
       <label>Currency<select required={on} value={r.currency} onChange={(e) => onEdit({ currency: e.target.value })}><option value="">Choose</option>{CURRENCIES.map((c) => <option key={c}>{c}</option>)}</select></label>
       {trade && <label className="when">Date and time<input type="datetime-local" {...field("when")} /></label>}
+      {onDone && <button type="button" className="secondary done" onClick={onDone}>Done</button>}
       {r.shown && <p className="muted wide">Your local time. The file says {r.shown}.</p>}
     </li>
   );

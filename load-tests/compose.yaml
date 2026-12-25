@@ -1,0 +1,54 @@
+# A throwaway copy of TradeBook with a k6 load test pointed at it. See README.md.
+name: tradebook-load
+services:
+  postgres:
+    image: postgres:16
+    environment: { POSTGRES_USER: pt, POSTGRES_PASSWORD: pt, POSTGRES_DB: pt }
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pt -h localhost"] # -h: not ready until the real server is up, after first-time setup
+      interval: 2s
+      retries: 30
+    networks: [test]
+
+  redis:
+    image: valkey/valkey:8
+    command: ["valkey-server", "--save", "", "--maxmemory", "25mb", "--maxmemory-policy", "allkeys-lru"]
+    networks: [test]
+
+  app:
+    build: .. # the same image Render builds
+    command: ["sh", "-c", "uv run --no-sync alembic upgrade head && uv run --no-sync python /load/seed.py && exec uv run --no-sync uvicorn server:app --app-dir /load --host 0.0.0.0 --port 8000 --no-access-log"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+    environment:
+      PT_DATABASE_URL: postgresql+psycopg://pt:pt@postgres:5432/pt
+      PT_REDIS_URL: redis://redis:6379
+      PT_SESSION_SECRET: load-test-only
+      LOAD_PASSWORD: load-test-password
+      PT_HTTPS_ONLY: "0"
+    volumes: [".:/load:ro"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 3s
+      retries: 40
+    networks: [test]
+
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: [k6] # only starts when asked for, with `docker compose run`
+    user: "0" # so it can write the report on Linux
+    command: ["run", "--no-usage-report", "/load/test.js"]
+    depends_on:
+      app: { condition: service_healthy }
+    environment:
+      LOAD_PASSWORD: load-test-password
+      K6_WEB_DASHBOARD: "true"
+      K6_WEB_DASHBOARD_EXPORT: /results/report.html
+      K6_WEB_DASHBOARD_PERIOD: 2s
+    volumes: [".:/load:ro", "./results:/results"]
+    networks: [test]
+
+networks:
+  test:
+    internal: true # no internet: the test can't reach Yahoo, the live site or anyone's data

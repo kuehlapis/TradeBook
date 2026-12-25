@@ -155,5 +155,12 @@ def _get(symbol: str, saved: Saved | None = None) -> History | None:
 
 
 def get_histories(symbols: set[str], saved: Saved | None = None) -> dict[str, History | None]:
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        return dict(zip(symbols, pool.map(lambda s: _get(s, saved), symbols), strict=True))
+    # One read for all of them. Usually every stock is cached, and a read, lock and thread for each is slow with many users.
+    cached = cache.load([f"history:v1:{s}" for s in symbols])
+    found = {
+        s: _parse(e.value) if e.value else None for s in symbols if (e := cached.get(f"history:v1:{s}")) is not None and e.fresh
+    }
+    if stale := symbols - found.keys():
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            found.update(zip(stale, pool.map(lambda s: _get(s, saved), stale), strict=True))
+    return found

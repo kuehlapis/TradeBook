@@ -22,7 +22,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 
 from portfolio_tracker import market
 
-MAX_LINES = 200  # a PDF can have many pages
+MAX_LINES = 1000  # of each kind from one file, against a runaway or misled model
 MAX_ROUNDS = 6
 MAX_PROBLEMS = 10
 MAX_LOOKUPS = 10  # each one is a market search, and a misled model could ask for hundreds in one reply
@@ -119,14 +119,14 @@ class AddTrades(Strict):
     """Hand over the completed trades in the screenshot, in the order shown."""
 
     broker: Broker | None
-    trades: list[ReadTrade] = Field(min_length=1, max_length=MAX_LINES)
+    trades: list[ReadTrade] = Field(min_length=1)
 
 
 class AddPositions(Strict):
     """Hand over the current holdings in the screenshot, in the order shown."""
 
     broker: Broker | None
-    positions: list[ReadPosition] = Field(min_length=1, max_length=MAX_LINES)
+    positions: list[ReadPosition] = Field(min_length=1)
 
 
 class ReportProblem(Strict):
@@ -213,16 +213,25 @@ def _report_problem(args: ReportProblem, found: Found) -> Any:
     return "The user will see this. Now hand over what you can read."
 
 
+def _within_limit[T](kind: str, lines: list[T], found: Found) -> list[T]:
+    """Cuts here and tells the user. As a rule for the model, it could drop lines to fit without anyone knowing."""
+    if len(lines) > MAX_LINES:
+        warning = f"Only the first {MAX_LINES} {kind} were kept. Split the file into shorter date ranges to get the rest."
+        if warning not in found.problems:
+            found.problems.insert(0, warning)
+    return lines[:MAX_LINES]
+
+
 # A second call replaces the first, so a correction can't list anything twice.
 def _add_trades(args: AddTrades, found: Found) -> Any:
-    found.trades, found.broker = args.trades, args.broker or found.broker
-    _check_sums("add_trades", [(t.quantity, t.price, t.amount) for t in args.trades], found)
+    found.trades, found.broker = _within_limit("trades", args.trades, found), args.broker or found.broker
+    _check_sums("add_trades", [(t.quantity, t.price, t.amount) for t in found.trades], found)
     return "Received"
 
 
 def _add_positions(args: AddPositions, found: Found) -> Any:
-    found.positions, found.broker = args.positions, args.broker or found.broker
-    _check_sums("add_positions", [(p.quantity, p.average_cost, p.total_cost) for p in args.positions], found)
+    found.positions, found.broker = _within_limit("holdings", args.positions, found), args.broker or found.broker
+    _check_sums("add_positions", [(p.quantity, p.average_cost, p.total_cost) for p in found.positions], found)
     return "Received"
 
 

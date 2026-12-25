@@ -8,7 +8,7 @@ import secrets
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import partial
@@ -133,6 +133,7 @@ UPLOAD_SECONDS = 10 * 60  # how long after /upload the Telegram bot takes files
 MAX_NEWS_FILTERS = 5  # stocks in one Telegram /news, as each may need a search
 
 # Journal pictures live in the database, and the free one is small.
+MAX_BATCH = 5000  # trades saved in one request: a day of full uploads
 MAX_JOURNAL = 100  # per user
 MAX_CHART_BYTES = 500_000
 
@@ -370,33 +371,44 @@ def create_app(
             tags=(body.notes,) if body.notes else (),
         )
 
-    def same_trade(a: Trade, b: Trade) -> bool:
-        def key(t: Trade) -> tuple[Any, ...]:
-            return t.account, t.symbol, t.side, t.quantity, t.price, t.ts.astimezone(UTC).replace(second=0, microsecond=0)
+    def trade_key(t: Trade) -> tuple[Any, ...]:
+        """The same for two trades that look like one trade logged twice."""
+        return t.account, t.symbol, t.side, t.quantity, t.price, t.ts.astimezone(UTC).replace(second=0, microsecond=0)
 
-        return key(a) == key(b)
-
-    def record(body: TradeIn, user_id: int, opening: bool = False, repeat: bool = True) -> dict[str, Any]:
+    def record(bodies: Sequence[TradeIn], user_id: int, opening: bool = False) -> list[dict[str, Any]]:
+        """Saves all of them, or none."""
+        trades: list[Trade] = []
         try:
             with engine.begin() as conn:
                 db.lock(conn, user_id)
-                book = db.rebuild(conn, user_id)
-                trade = to_trade(str(uuid.uuid4()), body.ts or datetime.now(UTC), body, book)
-                held = book.positions.get((trade.account, trade.symbol))
-                if opening and held and held.quantity != 0:
-                    raise HTTPException(409, f"You already have {trade.symbol} at {trade.account}. Log a trade to change it.")
-                if not repeat and any(isinstance(e, Trade) and same_trade(e, trade) for e in db.load(conn, user_id)):
-                    raise HTTPException(409, f"You've already logged this {trade.symbol} trade at {trade.account}.")
-                # Dry-run on the user's current book first, so a bad trade (e.g. currency mismatch) is never stored.
-                book.apply(trade)
-                db.append(conn, user_id, trade)
+                events = db.load(conn, user_id)
+                book = PortfolioEngine.replay(events)
+                logged = {trade_key(e) for e in events if isinstance(e, Trade)}
+                for body in bodies:
+                    trade = to_trade(str(uuid.uuid4()), body.ts or datetime.now(UTC), body, book)
+                    held = book.positions.get((trade.account, trade.symbol))
+                    if opening and held and held.quantity != 0:
+                        raise HTTPException(409, f"You already have {trade.symbol} at {trade.account}. Log a trade to change it.")
+                    # Without a time there is nothing to compare.
+                    if isinstance(body, NewTrade) and body.ts and not body.repeat and trade_key(trade) in logged:
+                        raise HTTPException(409, f"You've already logged this {trade.symbol} trade at {trade.account}.")
+                    # Dry-run on the user's current book first, so a bad trade (e.g. currency mismatch) is never stored.
+                    book.apply(trade)
+                    logged.add(trade_key(trade))
+                    trades.append(trade)
+                db.append(conn, user_id, *trades)
         except PortfolioError as e:
-            raise HTTPException(422, str(e)) from e
-        return _trade_out(trade)
+            raise HTTPException(422, f"{bodies[len(trades)].symbol}: {e}" if len(bodies) > 1 else str(e)) from e
+        return [_trade_out(t) for t in trades]
 
     @app.post("/api/trades", status_code=201)
     def add_trade(body: NewTrade, user_id: User) -> dict[str, Any]:
-        return record(body, user_id, repeat=body.repeat or body.ts is None)  # without a time there is nothing to compare
+        return record([body], user_id)[0]
+
+    @app.post("/api/trades/batch", status_code=201)
+    def add_trades(body: Annotated[list[NewTrade], Field(min_length=1, max_length=MAX_BATCH)], user_id: User) -> dict[str, int]:
+        """The trades read from a file, saved together: all of them, or none."""
+        return {"saved": len(record(body, user_id))}
 
     @app.put("/api/trades/{trade_id}")
     def edit_trade(trade_id: str, body: TradeIn, user_id: User) -> dict[str, Any]:
@@ -460,7 +472,7 @@ def create_app(
             ts=check_opening(body.symbol.upper(), body.since),
             notes=OPENING,
         )
-        return record(trade, user_id, opening=True)
+        return record([trade], user_id, opening=True)[0]
 
     @app.get("/api/screenshots")
     def screenshot_key(user_id: User) -> dict[str, bool]:

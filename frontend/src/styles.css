@@ -111,6 +111,9 @@ html:has(dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .shot, .shot form { display: grid; gap: var(--space-md); justify-items: start; }
 .shot form { width: 100%; }
 .shot p { margin: 0; }
+.picker > :not(summary) + * { margin-top: var(--space-md); }
+.picker > summary { min-height: 44px; align-content: center; cursor: pointer; }
+.picker[open]:not(:has(~ form)) > summary { display: none; } /* nothing to check yet: this is all there is */
 .shot input[type="file"] { padding: var(--space-sm) 12px; }
 .review { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--space-lg); width: 100%; align-items: start; }
 .review:not(:has(.previews img)) { grid-template-columns: minmax(0, 1fr); } /* PDFs open in their own tab */
@@ -125,6 +128,24 @@ form > .pick { display: flex; align-items: center; gap: var(--space-sm); }
 .pick input { width: 20px; min-height: 20px; height: 20px; accent-color: var(--color-accent); }
 .review .when { grid-column: span 2; }
 .review .wide { grid-column: 1 / -1; margin: 0; }
+.review li.review-row { grid-template-columns: 44px 120px minmax(0, 1fr) minmax(0, 1.4fr) auto; align-items: center; gap: 0 12px; padding-block: 0; min-height: 44px; font-size: var(--text-sm); }
+.review-row .link { min-height: 44px; }
+.review-row .notes { grid-column: 2 / -1; padding: 0 0 var(--space-sm) 12px; border-left: 3px solid var(--color-nervous); }
+.figures { font-variant-numeric: tabular-nums; }
+.tick { display: grid; place-items: center; width: 44px; min-height: 44px; }
+.tick input { width: 20px; min-height: 20px; height: 20px; accent-color: var(--color-accent); }
+.review .done { align-self: end; justify-self: start; }
+.review-tools { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: var(--space-md); width: 100%; }
+.review-tools > div { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
+.month { margin: 0; border-top: 1px solid var(--color-rule); }
+.month-head { display: flex; align-items: center; }
+.month-head button { display: flex; flex: 1; flex-wrap: wrap; justify-content: start; gap: 0 var(--space-md); padding: var(--space-sm); border-radius: var(--radius-inner); background: none; box-shadow: none; color: inherit; font-weight: 400; text-align: left; }
+.month-head button:hover { background: var(--glass-row); }
+.month-head button strong { min-width: 9em; }
+.month-head button::after { content: "▸"; margin-left: auto; }
+.month-head button[aria-expanded="true"]::after { content: "▾"; }
+.month > ul { max-height: 50vh; overflow-y: auto; }
+.save-bar { position: sticky; z-index: 6; bottom: calc(-1 * var(--space-lg)); display: grid; gap: var(--space-sm); justify-items: start; width: 100%; padding-block: var(--space-md); border-top: 1px solid var(--color-rule); background: var(--color-paper-2); }
 .shot .doubt { padding-left: 12px; border-left: 3px solid var(--color-nervous); }
 .trade-form .wide { grid-column: 1 / -1; }
 .trade-form .half { grid-column: span 2; }
@@ -368,6 +389,11 @@ p.note { margin-top: var(--space-md); }
   .previews { position: static; max-height: 50vh; }
   .previews img { max-height: 50vh; }
   .review li { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .review li.review-row { grid-template-columns: 44px minmax(0, 1fr) auto; }
+  .review-row .figures { grid-column: 2; }
+  .review-row > .muted { grid-column: 2 / -1; }
+  .review-row > strong { grid-column: 2; }
+  .review-row > .link { grid-column: 3; }
   .summary > div { padding-inline: var(--space-md); }
   .summary dd { font-size: var(--text-md); }
   .news { grid-template-columns: minmax(0, 1fr); }

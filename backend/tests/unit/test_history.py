@@ -44,6 +44,24 @@ def test_keeps_what_the_portfolio_needs_and_survives_yahoo_failing(monkeypatch: 
     assert history.get_histories({"D05.SI", "NOPE"}) == {"D05.SI": h, "NOPE": None}
 
 
+def test_cached_stocks_take_one_read_and_only_the_others_are_fetched(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(history.yf, "Ticker", FakeTicker)
+    monkeypatch.setattr(cache, "_local", {})
+    monkeypatch.setattr(cache, "_redis", lambda: None)
+    first = history.get_histories({"A", "B"})
+    reads: list[list[str]] = []
+    load = cache.load
+    monkeypatch.setattr(cache, "load", lambda keys: reads.append(keys) or load(keys))
+
+    monkeypatch.setattr(FakeTicker, "broken", True)  # so any fetch would lose the answer
+    assert history.get_histories({"A", "B"}) == first
+    assert len(reads) == 1
+
+    monkeypatch.setattr(FakeTicker, "broken", False)
+    assert history.get_histories({"A", "B", "C"}) == {**first, "C": first["A"]}
+    assert reads[2:] == [["history:v1:C"]]
+
+
 def test_falls_back_to_the_saved_copy_when_yahoo_fails_and_the_cache_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(history.yf, "Ticker", FakeTicker)
     monkeypatch.setattr(cache, "_redis", lambda: None)

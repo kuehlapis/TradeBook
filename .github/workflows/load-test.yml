@@ -1,0 +1,55 @@
+name: Load test
+
+# Separate from CI: Render waits for CI before deploying, and a busy GitHub machine shouldn't block that.
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Which test to run
+        type: choice
+        options: [smoke, load, stress, history]
+        default: load
+      users:
+        description: How many users, for the load test (1 to 500)
+        default: "100"
+  schedule:
+    - cron: "0 3 * * 1" # Mondays, 03:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  k6:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: load-tests
+    env:
+      PROFILE: ${{ inputs.profile || 'load' }}
+      USERS: ${{ inputs.users || '100' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start a test copy of the app
+        run: |
+          mkdir -p results # otherwise Docker makes it, owned by root, and the summary can't be saved
+          docker compose up -d --build --wait app
+
+      - name: Smoke test
+        run: docker compose run --rm -T -e PROFILE=smoke k6
+
+      - name: Run k6
+        if: env.PROFILE != 'smoke'
+        run: docker compose run --rm -T -e PROFILE -e USERS k6 | tee results/summary.txt # GitHub's bash uses pipefail, so a failed limit still fails this step
+        shell: bash
+
+      - name: App log
+        if: failure()
+        run: docker compose logs --tail 100 app
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: k6-report
+          path: load-tests/results

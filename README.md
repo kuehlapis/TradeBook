@@ -90,6 +90,8 @@ cd frontend && npm install && npm run dev       # http://localhost:5173
 
 Checks, from `backend/`: `uv run ruff check . && uv run mypy src && uv run pytest --cov`. The integration tests need Docker running.
 
+Load tests with k6, and their results: [load-tests](load-tests/README.md).
+
 ## Security
 
 - Passwords are hashed, and sign-in is a signed cookie that page code can't read. Changing your password signs out every device and disconnects Telegram.

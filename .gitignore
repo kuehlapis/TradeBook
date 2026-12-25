@@ -235,3 +235,6 @@ backend/tests/*.jpg
 backend/tests/*.jpeg
 backend/tests/*.png
 backend/tests/examples/
+
+# Load test reports
+load-tests/results/

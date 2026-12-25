@@ -29,12 +29,19 @@ export function findDuplicates(lines: Line[], logged: TradeRow[], broker: string
   const openings = logged.filter((o) => o.notes === "Opening position");
   const trades = logged.filter((o) => o.notes !== "Opening position");
   const dated = lines.filter((l) => l.symbol.trim() && l.when);
+  const group = (o: { symbol: string; side: string }) => `${o.symbol.trim().toLowerCase()} ${o.side}`;
+  const candidates = new Map<string, TradeRow[]>(); // a year of lines against years of trades is slow one by one
+  for (const o of trades) {
+    const some = candidates.get(group(o));
+    if (some) some.push(o);
+    else candidates.set(group(o), [o]);
+  }
 
   const pair = (sure: boolean, note: (o: TradeRow) => string, test: (l: Line, o: TradeRow, at: Date, was: Date) => boolean) => {
     for (const l of dated) {
       if (found.has(l.id)) continue;
       const at = new Date(l.when);
-      const match = trades.find((o) => !used.has(o.id) && same(o.symbol, l.symbol) && o.side === l.side && test(l, o, at, new Date(o.ts)));
+      const match = candidates.get(group(l))?.find((o) => !used.has(o.id) && test(l, o, at, new Date(o.ts)));
       if (match) {
         used.add(match.id);
         found.set(l.id, { sure, note: note(match) });

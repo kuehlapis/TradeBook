@@ -563,6 +563,28 @@ def test_the_same_trade_is_not_logged_twice_by_accident(login: Callable[[str], T
     assert buy(login("bob"), ts=at).status_code == 201
 
 
+def test_a_batch_is_saved_whole_or_not_at_all(login: Callable[[str], TestClient]) -> None:
+    ada = login("ada")
+
+    def line(minute: int, **kw: Any) -> dict[str, Any]:
+        at = f"2026-01-05T15:{minute:02}:00Z"
+        return {"symbol": "AAPL", "side": "BUY", "quantity": "1", "price": "100", "account": "main", "ts": at, **kw}
+
+    def save(*lines: dict[str, Any]) -> tuple[int, int]:
+        """The answer, and how many trades there are afterwards."""
+        return ada.post("/api/trades/batch", json=lines).status_code, len(ada.get("/api/trades").json())
+
+    assert save(line(1), line(2), line(3, side="SELL")) == (201, 3)
+    assert save(line(4), line(1)) == (409, 3)  # the second is logged already
+    assert save(line(4), line(4)) == (409, 3)  # twice in one file
+    assert save(line(4), line(5, currency="SGD")) == (422, 3)
+    assert save(line(4), line(5, quantity="-1")) == (422, 3)
+    assert save() == (422, 3)
+    assert save(line(4), line(4, repeat=True)) == (201, 5)
+    assert client(ada.app).post("/api/trades/batch", json=[line(6)]).status_code == 401
+    assert login("bob").get("/api/trades").json() == []
+
+
 def test_deleting_a_trade(login: Callable[[str], TestClient], pg_url: str) -> None:
     ada, bob = login("ada"), login("bob")
     at = "2026-01-05T15:30:00Z"

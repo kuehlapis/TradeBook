@@ -138,11 +138,12 @@ export function ScreenshotImport({ ready, sentId, open, onOpen, onSaved, onClose
     }
   }
 
-  async function finish(reading: Reading, done: number, failed: string) {
+  // left: how many good lines are still unsaved, as when saving a month at a time.
+  async function finish(reading: Reading, done: number, failed: string, left: number) {
     setError(failed);
     if (done) {
       setSaved(`Saved ${done} ${done === 1 ? "line" : "lines"}.`);
-      if (!failed) setFinished((now) => [...now, reading]);
+      if (!failed && left === 0) setFinished((now) => [...now, reading]);
       onSaved();
     }
     // So what was just saved, even if its answer got lost, counts as logged in every list still open.
@@ -156,7 +157,10 @@ export function ScreenshotImport({ ready, sentId, open, onOpen, onSaved, onClose
     {open && <Dialog title={sentId ? "Add from Telegram" : "Add from screenshots or PDFs"} warning={working || pending ? "Close this? Anything you haven’t saved will be lost." : undefined} closeLabel={reading ? "Collapse" : undefined} onClose={reading ? () => onOpen(false) : onClose}>
       <div className="shot">
         {sentId ? <p className="muted">Your file is in your Telegram chat. Open it there to check these lines.</p>
-          : ready && <Suspense fallback={<p className="muted" role="status">Loading…</p>}><Picker ready={ready} busy={Boolean(busy)} onPick={pick} /></Suspense>}
+          : ready && <details className="picker" open={!pending}>{/* out of the way while there are lines to check */}
+            <summary>Choose other files</summary>
+            <Suspense fallback={<p className="muted" role="status">Loading…</p>}><Picker ready={ready} busy={Boolean(busy)} onPick={pick} /></Suspense>
+          </details>}
         <p role="status">{busy || saved}</p>
         {error && <p className="error" role="alert">{error}</p>}
         {read && read.errors.length > 0 && <div className="error" role="alert">{read.errors.map((e, i) => <p key={i}>{e}</p>)}</div>}
@@ -168,7 +172,7 @@ export function ScreenshotImport({ ready, sentId, open, onOpen, onSaved, onClose
           </div>
         )}
         {read && read.readings.length > 0 && read.readings.every((r) => r.rows.length === 0) && <p>No completed trades or holdings found.</p>}
-        {read?.readings.map((r, i) => <ScreenshotReview key={i} read={r} saved={known} brokers={brokersOf(known)} busy={Boolean(busy)} onSaving={() => { setBusy("Saving…"); setError(""); }} onSaved={(done, failed) => finish(r, done, failed)} />)}
+        {read?.readings.map((r, i) => <ScreenshotReview key={i} read={r} saved={known} brokers={brokersOf(known)} busy={Boolean(busy)} onSaving={() => { setBusy("Saving…"); setError(""); }} onSaved={(done, failed, left) => finish(r, done, failed, left)} />)}
       </div>
     </Dialog>}
     {toast && <Toast text={toast} onGone={hideToast} />}

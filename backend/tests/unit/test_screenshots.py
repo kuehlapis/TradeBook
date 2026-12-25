@@ -130,6 +130,16 @@ def test_a_hidden_figure_is_reported_and_left_empty() -> None:
     assert found["trades"][0]["quantity"] is None
 
 
+def test_a_year_of_trades_fits_and_going_over_the_limit_is_never_silent() -> None:
+    def read(count: int) -> dict[str, Any]:
+        return read_screenshot(b"jpeg", "key", Gemini([call("add_trades", broker=None, trades=[TRADE] * count)]))
+
+    year = read(365)
+    assert (len(year["trades"]), year["problems"]) == (365, [])
+    over = read(screenshots.MAX_LINES + 1)
+    assert len(over["trades"]) == screenshots.MAX_LINES and "Only the first 1000 trades" in over["problems"][0]
+
+
 def test_a_broken_tool_does_not_lose_the_rest(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(screenshots.market, "search", None)
     gemini = Gemini([call("find_symbol", name="DBS")], [call("add_positions", broker=None, positions=[POSITION])])

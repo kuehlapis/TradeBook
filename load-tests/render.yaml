@@ -1,0 +1,24 @@
+# A separate test copy on Render. Setup steps are in README.md. Delete it when you are done.
+services:
+  - type: web
+    name: tradebook-load-test
+    runtime: docker
+    dockerfilePath: ./load-tests/Dockerfile
+    dockerContext: .
+    plan: free # the same as the live site, or the numbers mean nothing
+    region: singapore
+    branch: main
+    autoDeployTrigger: "off"
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: PT_HTTPS_ONLY
+        value: "1"
+      - key: PT_SESSION_SECRET
+        generateValue: true
+      - key: PT_DATABASE_URL # a new, EMPTY Neon project. Never the live database
+        sync: false
+      - key: LOAD_PASSWORD # for the made-up accounts. Not one you use anywhere else
+        sync: false
+    # No Redis: Render allows one free one, and the live site has it. This copy caches in memory instead.
